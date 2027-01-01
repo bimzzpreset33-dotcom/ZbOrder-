@@ -395,6 +395,38 @@ try {
   r = await merchant.req('/api/merchant/payouts');
   eq(r.data[0].status, 'SUCCESS', 'payout SUCCESS after BuatQris withdrawal.approved');
 
+  /* ===== manual withdrawal: admin transfers, then marks paid or rejects ===== */
+  await admin.req(`/api/admin/providers/${bqProv.id}`, { method: 'PATCH', body: { supportsPayout: false } });
+  const bal = async () => (await merchant.req('/api/merchant/balance')).data.balances;
+  const withdraw = (amount) => merchant.req('/api/merchant/payouts', { method: 'POST', body: { amount, bankName: 'DANA', accountName: 'Toko Test', accountNumber: '081234567890' } });
+  let b0 = await bal();
+  ok(b0.withdrawable < b0.available, 'sandbox and own-account money is not withdrawable');
+  r = await withdraw(b0.withdrawable + 1 > 10000 ? b0.withdrawable + 1 : 10000);
+  eq(r.error?.code, 'INSUFFICIENT_BALANCE', 'cannot withdraw more than real money');
+  r = await withdraw(9999);
+  eq(r.error?.code, 'AMOUNT_TOO_SMALL', 'minimum withdrawal enforced');
+  r = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'BQ-PLAT-WD', amount: 100000, method: 'QRIS' } });
+  gt = await apiKeyReq(`/api/v1/transactions/${r.data.transaction_id}`, { key: liveKey, secret: liveSecret });
+  await bqWebhook('bq-platform-signing', { event: 'payment.success', transaction_id: gt.data.provider_ref, status: 'success', amount: 100000, total_amount: 100037, credit_amount: 98000, admin_fee: 2000, is_test: false });
+  const b1 = await bal();
+  eq(b1.withdrawable, b0.withdrawable + 98000, 'merchant is credited no more than BuatQris credits the platform');
+  r = await withdraw(20000);
+  eq(r.data.status, 'PENDING_TRANSFER', 'manual withdrawal waits for admin');
+  const paidId = r.data.id;
+  eq((await bal()).withdrawable, b1.withdrawable - 20000, 'requested amount is reserved');
+  r = await admin.req('/api/admin/payouts');
+  eq(r.data.items.find((p) => p.id === paidId).accountNumber, '081234567890', 'admin sees the destination number');
+  r = await admin.req(`/api/admin/payouts/${paidId}/paid`, { method: 'POST', body: {} });
+  ok(!r.success, 'transfer reference is required');
+  r = await admin.req(`/api/admin/payouts/${paidId}/paid`, { method: 'POST', body: { reference: 'DANA-REF-1' } });
+  eq(r.data.status, 'SUCCESS', 'admin marks withdrawal paid');
+  r = await admin.req(`/api/admin/payouts/${paidId}/reject`, { method: 'POST', body: { reason: 'x' } });
+  eq(r.error?.code, 'INVALID_TRANSITION', 'a paid withdrawal cannot be rejected');
+  r = await withdraw(15000);
+  r = await admin.req(`/api/admin/payouts/${r.data.id}/reject`, { method: 'POST', body: { reason: 'Nomor salah' } });
+  eq(r.data.status, 'FAILED', 'admin rejects withdrawal');
+  eq((await bal()).withdrawable, b1.withdrawable - 20000, 'rejected amount is returned');
+
   /* persistence across restart */
   app.kill('SIGTERM');
   await new Promise((res) => setTimeout(res, 600));
@@ -406,7 +438,7 @@ try {
   r = await apiKeyReq(`/api/v1/transactions/${liveId}`, { key: liveKey, secret: liveSecret });
   eq(r.data.status, 'SUCCESS', 'live transaction persisted across restart');
   r = await apiKeyReq('/api/v1/balance', { key: testKey, secret: testSecret });
-  eq(r.data.available, 133375, 'ledger persisted across restart');
+  eq(r.data.available, 133375 + 98000 - 20000, 'ledger persisted across restart');
   r = await apiKeyReq(`/api/v1/transactions/${bqOwnId}`, { key: liveKey, secret: liveSecret });
   eq(r.data.status, 'SUCCESS', 'BuatQris own-account transaction persisted across restart');
 

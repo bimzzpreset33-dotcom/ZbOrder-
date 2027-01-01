@@ -290,10 +290,36 @@ module.exports = function register(route) {
     ctx.ok(updated);
   });
 
-  /* ----- payouts (view only — execution happens via provider, never manual) ----- */
+  /* ----- payouts: automatic ones follow the provider; manual ones are transferred by the admin ----- */
   route('GET', '/api/admin/payouts', { auth: 'admin' }, async (ctx) => {
-    ctx.ok(paginate(ctx.store.all('payouts').sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')), ctx.query));
+    const list = [...ctx.store.all('payouts')].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const page = paginate(list, ctx.query);
+    page.items = page.items.map(({ accountNumberEnc, ...p }) => ({
+      ...p,
+      merchantName: ctx.store.byId('merchants', p.merchantId)?.businessName || p.merchantId,
+      // The full number is only needed while the transfer is still to be made.
+      accountNumber: p.status === 'PENDING_TRANSFER' ? sec.decryptText(accountNumberEnc, ctx.store.dir) : undefined,
+    }));
+    ctx.ok(page);
   });
+
+  function settlePayout(ctx, paid) {
+    const p = ctx.store.byId('payouts', ctx.params.id);
+    if (!p) throw err(404, 'NOT_FOUND', 'Payout tidak ditemukan.');
+    if (p.status !== 'PENDING_TRANSFER') throw err(409, 'INVALID_TRANSITION', `Payout sudah berstatus ${p.status}.`);
+    requireFields(ctx.body, [paid ? 'reference' : 'reason']);
+    const text = String(ctx.body[paid ? 'reference' : 'reason']).slice(0, 120);
+    ctx.store.update('payouts', p.id, paid
+      ? { status: 'SUCCESS', providerRef: text, processedAt: nowISO(), note: 'Sudah ditransfer admin.' }
+      : { status: 'FAILED', processedAt: nowISO(), note: 'Ditolak: ' + text });
+    if (!paid) domain.postPayoutReversal(ctx.store, p);
+    const merchant = ctx.store.byId('merchants', p.merchantId);
+    if (merchant) domain.notify(ctx.store, { userId: merchant.userId, merchantId: merchant.id, type: paid ? 'payout.success' : 'payout.failed', title: paid ? 'Penarikan terkirim' : 'Penarikan ditolak', message: `Rp${p.amount} ke ${p.bankName}. ${paid ? 'Ref: ' : ''}${text}` });
+    aud(ctx, paid ? 'payout.paid' : 'payout.rejected', p.id, { amount: p.amount, text });
+    ctx.ok({ id: p.id, status: paid ? 'SUCCESS' : 'FAILED' });
+  }
+  route('POST', '/api/admin/payouts/:id/paid', { auth: 'admin' }, async (ctx) => settlePayout(ctx, true));
+  route('POST', '/api/admin/payouts/:id/reject', { auth: 'admin' }, async (ctx) => settlePayout(ctx, false));
 
   /* ----- settings ----- */
   route('GET', '/api/admin/settings', { auth: 'admin', allowWithoutMfa: true }, async (ctx) => {
