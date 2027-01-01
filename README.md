@@ -4,7 +4,7 @@
 
 Platform payment gateway produksi: QRIS (via adapter provider berlisensi), REST API merchant (sandbox + production), dashboard merchant, panel admin dengan MFA, webhook HMAC + retry, ledger double-entry, dan audit log.
 
-> **Status integrasi jujur:** Sandbox (TEST) berjalan penuh. QRIS **production** hanya diterbitkan setelah administrator mengonfigurasi & mengaktifkan provider pembayaran berlisensi yang resmi (onboarding & persetanganan kontrak dilakukan di luar scope kode). Sebelum itu platform menampilkan `PENDING_PROVIDER_ACTIVATION` dan **tidak pernah menerbitkan QRIS palsu**. Lihat `REFERENCE_ANALYSIS.md`.
+> **Status integrasi jujur:** Sandbox (TEST) berjalan penuh. QRIS **production** mengalir melalui **BuatQris** (provider yang sama dengan Kayle Pay): merchant menghubungkan akun BuatQris miliknya sendiri (Dashboard → QRIS Account) sehingga dana nyata masuk langsung ke saldo BuatQris merchant, atau administrator mengaktifkan akun BuatQris platform. Sebelum kredensial terhubung, platform menampilkan `PENDING_PROVIDER_ACTIVATION` dan **tidak pernah menerbitkan QRIS palsu**. Lihat `REFERENCE_ANALYSIS.md`.
 
 ## Menjalankan
 
@@ -36,7 +36,7 @@ src/server.js      server long-running + background workers (expiry sweeper, web
 src/app.js         router, auth, CSRF, rate-limit, security headers, static serving
 src/routes/        auth.js · merchant.js · v1.js (REST API) · admin.js · public.js
 src/domain.js      settings, fee engine, ledger double-entry, lifecycle transaksi
-src/providers.js   adapter sandbox + http_signed, inbound webhook processing
+src/providers.js   adapter sandbox + BuatQris (api_create_qris/check_status/withdraw) + http_signed
 src/dispatch.js    outbound webhook merchant: HMAC + exponential backoff
 src/security.js    scrypt password, AES-GCM credential encryption, TOTP MFA
 src/store.js       store persisten (atomik) — koleksi mirror tabel db/schema.postgres.sql
@@ -58,7 +58,24 @@ Runtime saat ini memakai document store JSON atomik di `ZBpay_DATA_DIR` (terbukt
 
 Sandbox memakai jalur yang sama persis, tetapi pembayaran disimulasikan lewat endpoint khusus sandbox yang **menolak transaksi live** (`SANDBOX_ONLY`) dan selalu dilabeli TEST.
 
-## Menghubungkan provider QRIS resmi (http_signed)
+## Integrasi BuatQris — uang nyata (provider yang sama dengan Kayle Pay)
+
+ZbPay terintegrasi langsung dengan **Open API BuatQris** (`https://api.buatqris.site`) — adapter `buatqris` di `src/providers.js`, kontrak persis dokumentasi resmi (form-urlencoded `api_create_qris` / `api_check_status` / `api_withdraw`, webhook `X-BuatQris-Signature: sha256=…`). Ada dua mode uang nyata:
+
+### Mode A — Akun BuatQris milik merchant sendiri (direkomendasikan)
+1. Merchant daftar di [app.buatqris.site](https://app.buatqris.site) → **Open API** → salin `Account ID`, `Secret Token` (`sk_live_…`), `Signing Secret`.
+2. Di dashboard ZbPay: **QRIS Account** → tempel kredensial → **Uji Koneksi** (membuat transaksi `test=1` di BuatQris) → **Pakai Akun Saya**.
+3. Daftarkan callback di dashboard BuatQris: `POST [base-url-zbpay]/api/v1/webhooks/provider/buatqris`.
+4. Transaksi live merchant dibuat **dengan kredensial merchant itu sendiri** → pembayaran QRIS nyata **langsung masuk saldo BuatQris merchant** (dipotong fee BuatQris di sana). ZbPay mencatat transaksi + ledger mirror dari `credit_amount`, lalu meneruskan event ke webhook merchant. Fee platform ZbPay = Rp0 pada mode ini. Penarikan dana dilakukan merchant dari dashboard BuatQris-nya.
+
+### Mode B — Akun platform ZbPay (operator)
+1. Admin isi kredensial BuatQris operator di **Admin → Payment Providers** (provider ter-seed `buatqris`), atau env `ZBpay_BUATQRIS_*` + `ZBpay_BUATQRIS_ENABLED=1`. Aktifkan + jadikan primary.
+2. Dana masuk saldo BuatQris platform. Jurnal: gross → merchant net (setelah fee ZbPay, default 1,5%) + fee income; `admin_fee` BuatQris dari webhook dicatat sebagai biaya provider.
+3. Payout merchant dijalankan ZbPay via `api_withdraw` BuatQris ke rekening merchant (butuh `supportsPayout` aktif); status final dari webhook `withdrawal.approved/rejected` (ditolak → jurnal reversal mengembalikan saldo ledger).
+
+Pengaman yang berlaku di kedua mode: signature webhook diverifikasi dengan signing secret yang sesuai per transaksi, event `is_test` **ditolak** untuk transaksi live, nominal webhook wajib sama dengan tagihan, dan redelivery webhook idempotent. `api_check_status` dibatasi BuatQris 1×/20detik/transaksi — dipakai hanya untuk rekonsiliasi admin (dengan cache 19 detik).
+
+## Menghubungkan provider QRIS resmi lain (http_signed)
 
 Admin → **Payment Providers** → tambah provider:
 

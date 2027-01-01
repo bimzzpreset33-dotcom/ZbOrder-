@@ -93,14 +93,57 @@ function journal(store, { type, transactionId = null, merchantId = null, descrip
 function postPaymentSuccess(store, txn) {
   const exists = store.findOne('ledger_entries', (e) => e.transactionId === txn.id && e.type === 'PAYMENT_SUCCESS');
   if (exists) return false; // idempotent
+  ensureAccount(store, `provider:${txn.providerCode}:receivable`, `Provider ${txn.providerCode} receivable`, 'provider');
+  ensureAccount(store, 'zbpay:fee_income', 'ZbPay fee income', 'income');
+  ensureAccount(store, 'zbpay:provider_fee_expense', 'Provider fee expense', 'expense');
+  const bqFee = txn.providerFee != null ? txn.providerFee : null;
+  if (txn.providerMode === 'own') {
+    // Funds sit in the merchant's OWN BuatQris account: real credit there is
+    // credit_amount (= amount - BuatQris admin_fee). ZbPay charges no platform
+    // fee in this mode, so the mirror ledger credits exactly what BuatQris credited.
+    const merchantCredit = txn.providerCreditAmount != null ? txn.providerCreditAmount : (bqFee != null ? txn.amount - bqFee : txn.amount);
+    const providerFeePart = txn.amount - merchantCredit - (txn.fee || 0);
+    const lines = [
+      { account: `provider:${txn.providerCode}:receivable`, debit: txn.amount },
+      { account: `merchant:${txn.merchantId}:available`, credit: merchantCredit },
+    ];
+    if (txn.fee > 0) lines.push({ account: 'zbpay:fee_income', credit: txn.fee });
+    if (providerFeePart > 0) lines.push({ account: 'zbpay:provider_fee_expense', credit: providerFeePart });
+    else if (providerFeePart < 0) lines.push({ account: `provider:${txn.providerCode}:receivable`, credit: -providerFeePart });
+    journal(store, { type: 'PAYMENT_SUCCESS', transactionId: txn.id, merchantId: txn.merchantId, description: `Payment success (own-account) ${txn.id}`, lines });
+    return true;
+  }
   const lines = [
     { account: `provider:${txn.providerCode}:receivable`, debit: txn.amount },
     { account: `merchant:${txn.merchantId}:available`, credit: txn.netAmount },
   ];
   if (txn.fee > 0) lines.push({ account: 'zbpay:fee_income', credit: txn.fee });
-  ensureAccount(store, `provider:${txn.providerCode}:receivable`, `Provider ${txn.providerCode} receivable`, 'provider');
-  ensureAccount(store, 'zbpay:fee_income', 'ZbPay fee income', 'income');
   journal(store, { type: 'PAYMENT_SUCCESS', transactionId: txn.id, merchantId: txn.merchantId, description: `Payment success ${txn.id}`, lines });
+  if (bqFee != null && bqFee > 0) {
+    // Platform mode: the provider's own fee (e.g. BuatQris admin_fee) is a cost
+    // carved out of the receivable — ZbPay margin = fee_income - provider fee.
+    journal(store, {
+      type: 'PROVIDER_FEE', transactionId: txn.id, merchantId: txn.merchantId,
+      description: `Provider fee ${txn.id}`,
+      lines: [
+        { account: 'zbpay:provider_fee_expense', debit: bqFee },
+        { account: `provider:${txn.providerCode}:receivable`, credit: bqFee },
+      ],
+    });
+  }
+  return true;
+}
+function postPayoutReversal(store, payout) {
+  const exists = store.findOne('ledger_entries', (e) => e.transactionId === payout.id && e.type === 'PAYOUT_REVERSAL');
+  if (exists) return false;
+  journal(store, {
+    type: 'PAYOUT_REVERSAL', transactionId: payout.id, merchantId: payout.merchantId,
+    description: `Payout reversed ${payout.id} (provider rejected)`,
+    lines: [
+      { account: `merchant:${payout.merchantId}:paidout`, debit: payout.amount },
+      { account: `merchant:${payout.merchantId}:available`, credit: payout.amount },
+    ],
+  });
   return true;
 }
 function postRefund(store, txn) {
@@ -178,8 +221,9 @@ function txnPublic(t) {
   if (!t) return null;
   return {
     transaction_id: t.id, external_id: t.externalId, merchant_id: t.merchantId,
-    amount: t.amount, fee: t.fee, net_amount: t.netAmount, method: t.method, env: t.env,
-    status: t.status, provider: t.providerCode, provider_ref: t.providerRef || null,
+    amount: t.amount, payable_amount: t.payableAmount || t.amount, fee: t.fee, net_amount: t.netAmount, method: t.method, env: t.env,
+    status: t.status, provider: t.providerCode, provider_mode: t.providerMode || null, provider_fee: t.providerFee ?? null,
+    provider_ref: t.providerRef || null,
     description: t.description || '', checkout_url: t.checkoutPath || null,
     created_at: t.createdAt, expires_at: t.expiresAt, paid_at: t.paidAt || null,
   };
@@ -198,6 +242,6 @@ async function sweepExpired(store) {
 module.exports = {
   getSetting, setSetting, isMaintenance, baseUrl, audit, notify, notifyAdmins,
   findFeeSetting, computeFee, validateAmountLimits, ensureAccount, journal,
-  postPaymentSuccess, postRefund, postPayout, merchantBalances,
+  postPaymentSuccess, postRefund, postPayout, postPayoutReversal, merchantBalances,
   transitionTransaction, txnPublic, sweepExpired, EVENT_BY_STATUS,
 };

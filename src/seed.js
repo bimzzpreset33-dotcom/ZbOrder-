@@ -1,6 +1,6 @@
 'use strict';
 const { newId, nowISO } = require('./util');
-const { hashPassword } = require('./security');
+const { hashPassword, encryptText, decryptText } = require('./security');
 const domain = require('./domain');
 
 function seed(store) {
@@ -39,6 +39,32 @@ function seed(store) {
       baseUrl: '', apiKeyEnc: '', secretEnc: '', webhookSecretEnc: '',
       createPath: '', statusPath: '', pingPath: '', createdAt: nowISO(),
     });
+  }
+  // BuatQris provider (the QRIS provider Kayle Pay uses) — platform mode.
+  // Credentials come from env (ZBpay_BUATQRIS_*) and/or the admin panel.
+  // Until account_id + secret_token are present it stays NOT_CONFIGURED.
+  let bq = store.findOne('payment_providers', (p) => p.code === 'buatqris');
+  if (!bq) {
+    bq = store.insert('payment_providers', {
+      id: newId('prv_'), code: 'buatqris', name: 'BuatQris (QRIS)', adapterType: 'buatqris',
+      env: 'live', enabled: false, isPrimary: true, isFallback: false, supportsPayout: false,
+      baseUrl: 'https://api.buatqris.site', apiKeyEnc: '', secretEnc: '', webhookSecretEnc: '',
+      config: { qrisMethod: '', feeBy: 'user', umkmName: '' },
+      createPath: '', statusPath: '', pingPath: '', createdAt: nowISO(),
+    });
+  }
+  const envBqAccount = process.env.ZBpay_BUATQRIS_ACCOUNT_ID || '';
+  const envBqToken = process.env.ZBpay_BUATQRIS_SECRET_TOKEN || '';
+  const envBqSigning = process.env.ZBpay_BUATQRIS_SIGNING_SECRET || '';
+  if ((envBqAccount || envBqToken) && !(bq.secretEnc && decryptText(bq.secretEnc, store.dir))) {
+    const patch = {};
+    if (envBqAccount) patch.secretEnc = encryptText(envBqAccount.trim(), store.dir);
+    if (envBqToken) patch.apiKeyEnc = encryptText(envBqToken.trim(), store.dir);
+    if (envBqSigning) patch.webhookSecretEnc = encryptText(envBqSigning.trim(), store.dir);
+    if (process.env.ZBpay_BUATQRIS_ENABLED === '1') patch.enabled = true;
+    if (process.env.ZBpay_BUATQRIS_SUPPORTS_PAYOUT === '1') patch.supportsPayout = true;
+    store.update('payment_providers', bq.id, patch);
+    console.log('[zbpay] Kredensial BuatQris platform dimuat dari environment.');
   }
   // Default QRIS fees (admin-editable at /admin/fees)
   for (const env of ['test', 'live']) {

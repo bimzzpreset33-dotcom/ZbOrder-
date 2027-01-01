@@ -213,6 +213,7 @@
           ${p.isPrimary ? '<span class="badge b-neutral">PRIMARY</span>' : ''}${p.supportsPayout ? '<span class="badge b-neutral">PAYOUT</span>' : ''}
           <span style="margin-left:auto" class="tiny muted">${p.env.toUpperCase()} · ${ZB.esc(p.adapterType)}</span>
         </div>
+        ${p.adapterType === 'buatqris' ? `<div class="tiny muted mt8">BuatQris account_id: <span class="mono">${ZB.esc(p.bqAccountId || '—')}</span> · metode: ${ZB.esc(p.bqQrisMethod || 'default akun')} · fee oleh: ${ZB.esc(p.bqFeeBy || 'user')} · secret_token: ${p.bqHasSecretToken ? 'tersimpan' : 'BELUM DIISI'} · callback: <span class="mono">/api/v1/webhooks/provider/buatqris</span></div>` : ''}
         <div class="grid g3 mt16 small muted">
           <div>Base URL<br><span class="mono" style="color:var(--text)">${ZB.esc(p.baseUrl || '—')}</span></div>
           <div>Kredensial<br>API key: ${p.hasApiKey ? 'tersimpan (terenkripsi)' : '—'} · Secret: ${p.hasSecret ? 'tersimpan' : '—'} · Webhook: ${p.hasWebhookSecret ? 'tersimpan' : '—'}</div>
@@ -228,8 +229,27 @@
     app.innerHTML = shell('/admin/providers', `
       ${head('Payment Providers', 'Kelola integrasi provider pembayaran. Tanpa provider production yang AKTIF & terkonfigurasi, ZbPay berstatus PENDING PROVIDER ACTIVATION dan tidak menerbitkan QRIS live.')}
       <div class="card mt24" style="max-width:760px">
-        <h3 style="font-weight:750;margin-bottom:16px">Tambah Provider (http_signed)</h3>
+        <h3 style="font-weight:750;margin-bottom:16px">Tambah Provider</h3>
         <form id="prov-form">
+          <div class="field"><label class="label">Tipe Provider</label>
+            <select class="input" id="prov-adapter-type" name="adapterType">
+              <option value="buatqris">BuatQris — Open API resmi (direkomendasikan)</option>
+              <option value="http_signed">HTTP Signed — generik (provider lain)</option>
+            </select></div>
+          <div id="bq-fields">
+            <div class="grid g3" style="gap:12px">
+              <div class="field"><label class="label">BuatQris Account ID</label><input class="input mono" name="bqAccountId" placeholder="dari app.buatqris.site - Open API"></div>
+              <div class="field"><label class="label">BuatQris Secret Token</label><input class="input mono" name="bqSecretToken" type="password" autocomplete="off" placeholder="sk_live_..."></div>
+              <div class="field"><label class="label">Signing Secret (webhook)</label><input class="input mono" name="bqSigningSecret" type="password" autocomplete="off"></div>
+            </div>
+            <div class="grid g3" style="gap:12px">
+              <div class="field"><label class="label">Metode QRIS</label><select class="input" name="bqQrisMethod"><option value="">Default akun</option><option value="qris_one">qris_one</option><option value="qris_two">qris_two</option><option value="qris_three">qris_three</option><option value="qris_four">qris_four</option></select></div>
+              <div class="field"><label class="label">Fee oleh</label><select class="input" name="bqFeeBy"><option value="user">User (platform)</option><option value="buyer">Buyer (pembeli)</option></select></div>
+              <div class="field"><label class="label">UMKM Name (maks 15)</label><input class="input" name="bqUmkmName" maxlength="15"></div>
+            </div>
+            <p class="tiny muted">Base URL default <span class="mono">https://api.buatqris.site</span>. Daftar Callback URL ini di dashboard BuatQris (Open API): <span class="mono">[base-url-zbpay]/api/v1/webhooks/provider/buatqris</span></p>
+          </div>
+          <div id="generic-fields" class="hidden">
           <div class="grid g2" style="gap:12px">
             <div class="field"><label class="label">Kode *</label><input class="input" name="code" required placeholder="acquirer-utama"></div>
             <div class="field"><label class="label">Nama *</label><input class="input" name="name" required placeholder="Nama resmi provider"></div>
@@ -252,6 +272,7 @@
           <label class="checkrow"><input type="checkbox" name="supportsPayout"> Provider mendukung pencairan dana (payout)</label>
           <label class="checkrow"><input type="checkbox" name="enabled"> Aktifkan sekarang</label>
           <p class="tiny muted mt8">Adapter http_signed mengirim POST tertanda tangan HMAC ke path di atas dan mengharapkan respons berisi reference + qr_string/qr_image_url/checkout_url. Lihat README untuk kontrak lengkap. Daftarkan URL callback berikut di panel provider: <span class="mono">POST [base-url-zbpay]/api/v1/webhooks/provider/&lt;kode-provider&gt;</span></p>
+          </div>
           <div id="prov-err"></div>
           <button class="btn btn-primary mt16" type="submit">Tambah Provider</button>
         </form>
@@ -270,6 +291,17 @@
       <form id="prov-edit" class="mt16">
         <div class="field"><label class="label">Nama</label><input class="input" name="name" value="${ZB.esc(p.name)}"></div>
         <div class="field"><label class="label">Base URL</label><input class="input" name="baseUrl" value="${ZB.esc(p.baseUrl)}"></div>
+        <div id="bq-edit-fields" style="display:${p.adapterType === 'buatqris' ? 'block' : 'none'}">
+          <div class="grid g3" style="gap:12px">
+            <div class="field"><label class="label">BuatQris Account ID</label><input class="input mono" name="bqAccountId" value="${ZB.esc(p.bqAccountId || '')}"></div>
+            <div class="field"><label class="label">Secret Token baru (kosong = tetap)</label><input class="input mono" name="bqSecretToken" type="password" autocomplete="off"></div>
+            <div class="field"><label class="label">Signing Secret baru (kosong = tetap)</label><input class="input mono" name="bqSigningSecret" type="password" autocomplete="off"></div>
+          </div>
+          <div class="grid g2" style="gap:12px">
+            <div class="field"><label class="label">Metode QRIS (pilih hanya bila berubah)</label><select class="input" name="bqQrisMethod"><option value="">Default akun</option><option value="qris_one">qris_one</option><option value="qris_two">qris_two</option><option value="qris_three">qris_three</option><option value="qris_four">qris_four</option></select></div>
+            <div class="field"><label class="label">Fee oleh</label><select class="input" name="bqFeeBy"><option value="user">User (platform)</option><option value="buyer">Buyer (pembeli)</option></select></div>
+          </div>
+        </div>
         <div class="grid g3" style="gap:12px">
           <div class="field"><label class="label">Path buat transaksi</label><input class="input mono" name="createPath" value="${ZB.esc(p.createPath)}"></div>
           <div class="field"><label class="label">Path status</label><input class="input mono" name="statusPath" value="${ZB.esc(p.statusPath)}"></div>
@@ -292,10 +324,23 @@
         if (fd.get('apiKey')) body.apiKey = fd.get('apiKey');
         if (fd.get('secret')) body.secret = fd.get('secret');
         if (fd.get('webhookSecret')) body.webhookSecret = fd.get('webhookSecret');
+        if (fd.get('bqAccountId')) body.bqAccountId = fd.get('bqAccountId');
+        if (fd.get('bqSecretToken')) body.bqSecretToken = fd.get('bqSecretToken');
+        if (fd.get('bqSigningSecret')) body.bqSigningSecret = fd.get('bqSigningSecret');
+        if (fd.get('bqQrisMethod')) body.bqQrisMethod = fd.get('bqQrisMethod');
+        if (fd.get('bqFeeBy')) body.bqFeeBy = fd.get('bqFeeBy');
         try { await ZB.api('/api/admin/providers/' + id, { method: 'PATCH', body }); ZB.closeModal(); ZB.toast('Provider diperbarui.'); render(); }
         catch (err) { ZB.toast(err.message, 'err'); }
       });
     };
+    const provTypeSel = document.getElementById('prov-adapter-type');
+    const toggleProvFields = () => {
+      const isBq = provTypeSel.value === 'buatqris';
+      document.getElementById('bq-fields').classList.toggle('hidden', !isBq);
+      document.getElementById('generic-fields').classList.toggle('hidden', isBq);
+    };
+    provTypeSel.addEventListener('change', toggleProvFields);
+    toggleProvFields();
     document.getElementById('prov-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);

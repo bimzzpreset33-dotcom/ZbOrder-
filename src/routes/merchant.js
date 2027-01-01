@@ -57,9 +57,10 @@ module.exports = function register(route) {
       const dt = txns.filter((t) => (t.createdAt || '').slice(0, 10) === d);
       days.push({ date: d, count: dt.length, success: dt.filter((t) => t.status === 'SUCCESS').length, amount: dt.filter((t) => t.status === 'SUCCESS').reduce((s, t) => s + t.amount, 0) });
     }
-    const provider = providers.resolveProvider(ctx.store, 'live');
+    const provider = providers.resolveProvider(ctx.store, 'live', m);
     ctx.ok({
       merchant: { id: m.id, businessName: m.businessName, status: m.status, verificationStatus: m.verificationStatus, productionStatus: m.productionStatus },
+      qrisMode: providers.merchantOwnConfigured(ctx.store, m) ? 'own' : 'platform',
       stats: {
         total: txns.length, success: by('SUCCESS'), pending: by('PENDING'), failed: by('FAILED') + by('EXPIRED'),
         successAmount: successAmt, totalAmount: txns.reduce((s, t) => s + t.amount, 0),
@@ -261,8 +262,9 @@ module.exports = function register(route) {
     const amount = toIntAmount(ctx.body.amount);
     const bal = domain.merchantBalances(ctx.store, ctx.merchant.id);
     if (amount <= 0 || amount > bal.available) throw err(400, 'INSUFFICIENT_BALANCE', `Saldo tersedia tidak mencukupi. Saldo tersedia: Rp${bal.available}.`);
+    const ownMode = providers.merchantOwnConfigured(ctx.store, ctx.merchant);
     const provider = providers.resolveProvider(ctx.store, 'live');
-    const payoutSupported = !!(provider && provider.supportsPayout);
+    const payoutSupported = !ownMode && !!(provider && provider.supportsPayout);
     const payout = ctx.store.insert('payouts', {
       id: newId('po_'), merchantId: ctx.merchant.id, amount,
       bankName: String(ctx.body.bankName).slice(0, 60), accountName: String(ctx.body.accountName).slice(0, 80),
@@ -270,7 +272,9 @@ module.exports = function register(route) {
       accountNumberLast4: String(ctx.body.accountNumber).slice(-4),
       status: payoutSupported ? 'PROCESSING' : 'PENDING_PROVIDER',
       providerCode: provider ? provider.code : null,
-      note: payoutSupported ? '' : 'Fitur pencairan belum aktif: provider pembayaran production belum mendukung payout. Dana TIDAK dipindahkan.',
+      note: payoutSupported ? '' : (ownMode
+        ? 'Mode akun BuatQris sendiri: saldo nyata Anda berada di akun BuatQris Anda — tarik dana langsung dari dashboard BuatQris. Pencatatan ZbPay ini hanya referensi, dana tidak dipindahkan ZbPay.'
+        : 'Fitur pencairan belum aktif: provider pembayaran production belum mendukung payout. Dana TIDAK dipindahkan.'),
       createdAt: nowISO(), processedAt: null,
     });
     if (payoutSupported) {
@@ -316,13 +320,74 @@ module.exports = function register(route) {
 
   route('GET', '/api/merchant/developer-settings', { auth: 'merchant' }, async (ctx) => {
     const m = ctx.merchant;
+    const resolved = providers.resolveProvider(ctx.store, 'live', m);
     ctx.ok({
       merchant: { id: m.id, status: m.status, productionStatus: m.productionStatus, perTxnLimit: m.perTxnLimit, dailyLimit: m.dailyLimit },
       baseUrl: domain.baseUrl(ctx.store),
-      providerActivation: providers.resolveProvider(ctx.store, 'live') ? 'ACTIVE' : 'PENDING_PROVIDER_ACTIVATION',
+      providerActivation: resolved ? 'ACTIVE' : 'PENDING_PROVIDER_ACTIVATION',
+      qrisMode: providers.merchantOwnConfigured(ctx.store, m) ? 'own' : 'platform',
       liveProviderSupportsPayout: (() => { const p = providers.resolveProvider(ctx.store, 'live'); return !!(p && p.supportsPayout); })(),
       sandboxProvider: 'sandbox (TEST)',
       defaultRateLimit: parseInt(domain.getSetting(ctx.store, 'default_api_rate_limit', 60), 10),
     });
+  });
+
+  /* ----- BuatQris own-account connection (real money lands in merchant's own BuatQris balance) ----- */
+  route('GET', '/api/merchant/qris-connection', { auth: 'merchant' }, async (ctx) => {
+    const m = ctx.merchant;
+    const creds = providers.merchantOwnCreds(ctx.store, m);
+    ctx.ok({
+      mode: m.qrisMode === 'own' ? 'own' : 'platform',
+      connected: !!creds,
+      accountIdMasked: creds ? '••••' + String(creds.accountId).slice(-4) : null,
+      hasSecretToken: !!(creds && creds.secretToken),
+      hasSigningSecret: !!(creds && creds.signingSecret),
+      qrisMethod: creds ? creds.qrisMethod : (m.ownBqQrisMethod || ''),
+      feeBy: creds ? creds.feeBy : (m.ownBqFeeBy || 'user'),
+      umkmName: m.ownBqUmkmName || '',
+      lastTestAt: m.ownBqLastTestAt || null,
+      lastTestResult: m.ownBqLastTestResult || null,
+      callbackUrl: `${domain.baseUrl(ctx.store)}/api/v1/webhooks/provider/buatqris`,
+      platformProviderActive: !!providers.resolveProvider(ctx.store, 'live'),
+    });
+  });
+
+  route('POST', '/api/merchant/qris-connection', { auth: 'merchant' }, async (ctx) => {
+    assertMerchantApproved(ctx);
+    const b = ctx.body;
+    const m = ctx.merchant;
+    const patch = { qrisMode: 'own' };
+    if (b.account_id) patch.ownBqAccountIdEnc = sec.encryptText(String(b.account_id).trim(), ctx.store.dir);
+    if (b.secret_token) patch.ownBqSecretTokenEnc = sec.encryptText(String(b.secret_token).trim(), ctx.store.dir);
+    if (b.signing_secret) patch.ownBqSigningSecretEnc = sec.encryptText(String(b.signing_secret).trim(), ctx.store.dir);
+    if (b.qris_method !== undefined) patch.ownBqQrisMethod = String(b.qris_method || '');
+    if (b.fee_by !== undefined) patch.ownBqFeeBy = b.fee_by === 'buyer' ? 'buyer' : 'user';
+    if (b.umkm_name !== undefined) patch.ownBqUmkmName = String(b.umkm_name || '').slice(0, 15);
+    const updated = ctx.store.update('merchants', m.id, patch);
+    ctx.merchant = updated;
+    domain.audit(ctx.store, { actorUserId: ctx.user.id, actorEmail: ctx.user.email, action: 'qris.own_account.connected', target: m.id, ip: ctx.ip });
+    const creds = providers.merchantOwnCreds(ctx.store, updated);
+    ctx.ok({ connected: !!creds, mode: 'own', callbackUrl: `${domain.baseUrl(ctx.store)}/api/v1/webhooks/provider/buatqris` });
+  });
+
+  route('POST', '/api/merchant/qris-connection/test', { auth: 'merchant' }, async (ctx) => {
+    const m = ctx.store.byId('merchants', ctx.merchant.id);
+    const creds = providers.merchantOwnCreds(ctx.store, m);
+    if (!creds) throw err(400, 'NOT_CONNECTED', 'Simpan kredensial BuatQris Anda terlebih dahulu.');
+    const synth = { code: 'buatqris', adapterType: 'buatqris', env: 'test', baseUrl: process.env.ZBpay_BUATQRIS_BASE_URL || providers.BUATQRIS_DEFAULT_BASE };
+    const result = await providers.buatqrisAdapter.testConnection(ctx.store, synth, { ownCreds: creds });
+    ctx.store.update('merchants', m.id, { ownBqLastTestAt: nowISO(), ownBqLastTestResult: (result.ok ? 'OK: ' : 'FAIL: ') + result.message });
+    domain.audit(ctx.store, { actorUserId: ctx.user.id, actorEmail: ctx.user.email, action: 'qris.own_account.tested', target: m.id, details: { ok: result.ok }, ip: ctx.ip });
+    ctx.ok(result);
+  });
+
+  route('POST', '/api/merchant/qris-connection/mode', { auth: 'merchant' }, async (ctx) => {
+    const mode = ctx.body.mode === 'own' ? 'own' : 'platform';
+    if (mode === 'own' && !providers.merchantOwnConfigured(ctx.store, ctx.merchant)) {
+      throw err(400, 'NOT_CONNECTED', 'Hubungkan akun BuatQris Anda terlebih dahulu sebelum memakai mode akun sendiri.');
+    }
+    const updated = ctx.store.update('merchants', ctx.merchant.id, { qrisMode: mode });
+    domain.audit(ctx.store, { actorUserId: ctx.user.id, actorEmail: ctx.user.email, action: 'qris.mode_changed', target: updated.id, details: { mode }, ip: ctx.ip });
+    ctx.ok({ mode: updated.qrisMode });
   });
 };

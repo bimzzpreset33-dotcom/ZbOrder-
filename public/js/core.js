@@ -229,7 +229,7 @@ ZB.views['/'] = async (app) => {
       <div class="card ${liveActive ? '' : 'alert-warn'}" style="border-width:1px">
         <div class="stat-lbl">Status Provider Production</div>
         <h3 style="margin:12px 0 8px">${liveActive ? 'Provider production aktif' : 'PENDING PROVIDER ACTIVATION'}</h3>
-        <p class="muted small">${liveActive ? 'Provider QRIS production terkonfigurasi & aktif. Transaksi live diproses melalui provider resmi tersebut.' : 'ZbPay tidak menerbitkan QRIS production sebelum onboarding & persetujuan provider berlisensi selesai. Mode sandbox (TEST) tersedia penuh untuk integrasi & pengujian merchant.'}</p>
+        <p class="muted small">${liveActive ? 'Provider QRIS production (BuatQris) terkonfigurasi & aktif. Transaksi live diproses langsung melalui BuatQris — merchant dapat menghubungkan akun BuatQris miliknya sendiri di dashboard agar dana masuk ke akunnya.' : 'Integrasi resmi BuatQris (provider yang sama dengan Kayle Pay) sudah tertanam: merchant menghubungkan akun BuatQris-nya sendiri di Dashboard → QRIS Account, lalu dana QRIS nyata langsung masuk ke saldo BuatQris merchant tersebut. Mode platform operator aktif setelah administrator mengisi kredensial BuatQris. Tanpa kredensial terhubung, tidak ada QRIS production yang diterbitkan.'}</p>
         <a class="btn btn-sm mt16" href="/docs">Panduan Integrasi</a>
       </div>
       <div class="faq">
@@ -406,7 +406,9 @@ ZB.views['/checkout/:id'] = async (app, params) => {
       <div class="muted small">Pembayaran kepada</div>
       <h2 style="font-size:1.35rem;font-weight:800;margin:2px 0 4px">${ZB.esc(t.merchant_name)}</h2>
       ${sandbox ? '<span class="badge b-pending">TEST · SANDBOX — bukan uang nyata</span>' : ZB.envBadge(t.env)}
-      <div style="font-size:2.1rem;font-weight:850;letter-spacing:-.02em;margin-top:14px">${ZB.fmtRp(t.amount)}</div>
+      ${t.provider === 'buatqris' ? ' <span class="badge b-neutral">BuatQris</span>' : ''}
+      <div style="font-size:2.1rem;font-weight:850;letter-spacing:-.02em;margin-top:14px">${ZB.fmtRp(t.payable_amount || t.amount)}</div>
+      ${(t.payable_amount && t.payable_amount !== t.amount) ? `<div class="tiny muted">Nominal tagihan merchant ${ZB.fmtRp(t.amount)} — total di QR termasuk kode unik/fee provider.</div>` : ''}
       <div class="tiny muted mono mt8">ID: ${ZB.esc(t.transaction_id)}</div>`;
     const actions = `<div class="grid g2 mt24" style="gap:10px">
         <button class="btn btn-sm" onclick="ZB.copy('${ZB.esc(t.transaction_id)}')">Salin ID Transaksi</button>
@@ -439,7 +441,9 @@ ZB.views['/checkout/:id'] = async (app, params) => {
           : '<div class="alert alert-warn mt16">QRIS sedang diterbitkan provider…</div>';
       el.innerHTML = head + qrHtml + `
         <div class="mt16"><div class="tiny muted" style="letter-spacing:.12em;font-weight:700">SISA WAKTU PEMBAYARAN</div><div class="countdown" id="co-cd">--:--</div></div>
-        ${instructions}${actions}
+        ${instructions}
+          ${t.provider_invoice_url ? `<a class="btn btn-sm btn-block mt16" href="${ZB.esc(t.provider_invoice_url)}" target="_blank" rel="noopener">Atau buka halaman bayar ${ZB.esc(t.provider === 'buatqris' ? 'BuatQris' : 'provider')}</a>` : ''}
+          ${actions}
         <div class="tiny muted mt16">● Menunggu pembayaran — status terkonfirmasi otomatis dari provider.</div>
         ${sandbox ? `<div class="alert alert-warn mt16" style="text-align:left"><b>Mode Sandbox (TEST):</b> tidak ada uang nyata yang bergerak.
           <div class="grid g2 mt8" style="gap:8px"><button class="btn btn-sm btn-primary" id="co-sim-pay">Simulasikan Pembayaran Berhasil</button><button class="btn btn-sm btn-danger" id="co-sim-fail">Simulasikan Gagal</button></div></div>` : ''}`;
@@ -597,6 +601,12 @@ ZB.views['/docs'] = async (app) => {
         <p class="mt16">Event: <span class="kbd">transaction.created</span> <span class="kbd">transaction.success</span> <span class="kbd">transaction.failed</span> <span class="kbd">transaction.expired</span> <span class="kbd">transaction.cancelled</span> <span class="kbd">transaction.refunded</span>. Verifikasi signature dengan secret webhook Anda <b>sebelum</b> memproses event, dan proses secara idempotent berdasarkan <span class="kbd">event_id</span>.</p>
         <div class="mt16">${codeBlock(DOC.webhookVerify)}</div>
         <p class="mt16">Uji endpoint Anda kapan saja: <span class="kbd">POST /api/v1/webhooks/test</span> (API key) atau tombol <i>Kirim Test</i> di dashboard.</p>
+
+        <h3 id="providers">Provider QRIS: BuatQris (uang nyata)</h3>
+        <p>ZbPay terintegrasi langsung dengan <b>Open API BuatQris</b> (base URL <span class="kbd">https://api.buatqris.site</span>) — provider yang sama yang dipakai Kayle Pay. Dua cara menghubungkannya:</p>
+        <p><b>1) Akun BuatQris merchant sendiri (direkomendasikan):</b> daftar di <span class="kbd">app.buatqris.site</span> → Open API → salin Account ID, Secret Token, Signing Secret → tempel di <b>Dashboard → QRIS Account</b>. QRIS live dibuat dengan kredensial merchant itu, sehingga <b>pembayaran nyata langsung masuk ke saldo BuatQris merchant</b>. ZbPay mencatat transaksi, ledger, dan meneruskan webhook event provider ke webhook merchant Anda.</p>
+        <p><b>2) Akun platform ZbPay:</b> administrator mengisi kredensial BuatQris operator di <b>Admin → Payment Providers</b> (atau env <span class="kbd">ZBpay_BUATQRIS_*</span>). Dana masuk saldo BuatQris platform, fee ZbPay tercatat di ledger, dan payout dicairkan via <span class="kbd">api_withdraw</span> BuatQris ke rekening merchant.</p>
+        <p>Callback yang didaftarkan di dashboard BuatQris: <span class="kbd">POST [base-url-zbpay]/api/v1/webhooks/provider/buatqris</span> dengan header <span class="kbd">X-BuatQris-Signature: sha256=&lt;HMAC&gt;</span>. Payload sukses berisi <span class="kbd">amount, total_amount, credit_amount, admin_fee, is_test, paid_at</span> — ZbPay menolak event berlabel <span class="kbd">is_test</span> untuk transaksi live.</p>
 
         <h3 id="errors">Kode Error</h3>
         <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Kode</th><th>HTTP</th><th>Makna</th></tr></thead><tbody>

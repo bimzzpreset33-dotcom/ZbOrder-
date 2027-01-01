@@ -14,6 +14,7 @@
         ${item('/dashboard/transactions', '⇄', 'Transactions')}
         ${item('/dashboard/create', '＋', 'Create Payment')}
         ${item('/dashboard/api-keys', '⌘', 'API Keys')}
+        ${item('/dashboard/qris-connection', '⬢', 'QRIS Account')}
         <a class="side-link" href="/docs"><span class="ic">⎘</span>API Documentation</a>
         ${item('/dashboard/webhooks', '⌁', 'Webhooks')}
         <div class="side-sec">Keuangan</div>
@@ -167,7 +168,7 @@
           ${t.status === 'PENDING' ? `<button class="btn btn-danger btn-block mt8" id="txn-cancel">Batalkan Transaksi</button>` : ''}
         </div>
         <div>
-          ${t.qr_payload ? `<div class="card center"><div class="stat-lbl">${t.env === 'test' ? 'QR Sandbox (simulasi visual)' : 'Payload QRIS Provider'}</div><div class="qr-box" style="margin:14px auto">${ZB.pseudoQR(t.qr_payload, 190)}</div>
+          ${(t.qr_payload || t.qr_image_url) ? `<div class="card center"><div class="stat-lbl">${t.env === 'test' ? 'QR Sandbox (simulasi visual)' : 'QRIS Provider (' + ZB.esc(t.provider) + ')'}</div><div class="qr-box" style="margin:14px auto">${t.qr_image_url ? `<img src="${ZB.esc(t.qr_image_url)}" alt="QRIS" style="width:210px;height:210px;object-fit:contain">` : ZB.pseudoQR(t.qr_payload, 190)}</div>
           ${t.env === 'test' ? '<p class="tiny" style="color:var(--amber);font-weight:700">SIMULASI TEST — gunakan tombol pembayaran di halaman checkout untuk menyelesaikan simulasi.</p>' : '<p class="small muted">QRIS diterbitkan provider resmi. Pelanggan memindai dari halaman checkout.</p>'}
           <textarea class="input mono mt8" rows="3" readonly onclick="this.select()">${ZB.esc(t.qr_payload)}</textarea></div>` : ''}
           <div class="card mt16"><div class="stat-lbl mb8">Alur Status</div>
@@ -528,6 +529,66 @@
       e.preventDefault();
       try { await ZB.api('/api/auth/mfa/disable', { method: 'POST', body: ZB.formObj(e.target) }); ZB.toast('MFA dinonaktifkan.'); await ZB.loadMe(); ZB.router(); }
       catch (err) { ZB.toast(err.message, 'err'); }
+    });
+  };
+
+
+  /* ---------- BuatQris own-account connection ---------- */
+  V['/dashboard/qris-connection'] = async (app) => {
+    app.innerHTML = shell('/dashboard/qris-connection', '<p class="muted">Memuat…</p>');
+    const d = await ZB.api('/api/merchant/qris-connection');
+    app.innerHTML = shell('/dashboard/qris-connection', `
+      ${pageHead('QRIS Account — BuatQris', 'Hubungkan akun BuatQris MILIK ANDA SENDIRI agar pembayaran QRIS nyata langsung masuk ke saldo BuatQris Anda. Kredensial terenkripsi & tidak pernah ditampilkan lagi.')}
+      <div class="alert mt16"><b>Cara mendapatkan kredensial:</b> daftar di <span class="mono">app.buatqris.site</span> → menu <b>Open API</b> → salin <b>Account ID</b>, <b>Secret Token</b>, dan <b>Signing Secret</b>. Lalu atur Callback URL di dashboard BuatQris ke alamat di bawah ini.</div>
+      <div class="grid g2 mt16" style="align-items:start">
+        <div class="card">
+          <div class="kv"><span class="k">Mode aktif</span><b>${d.mode === 'own' ? 'Akun BuatQris saya sendiri' : 'Platform ZbPay'}</b></div>
+          <div class="kv"><span class="k">Kredensial terhubung</span>${d.connected ? '<span class="badge b-ok">TERHUBUNG</span>' : '<span class="badge b-fail">BELUM</span>'}</div>
+          <div class="kv"><span class="k">Account ID</span><span class="mono">${ZB.esc(d.accountIdMasked || '—')}</span></div>
+          <div class="kv"><span class="k">Secret Token</span><span>${d.hasSecretToken ? 'tersimpan terenkripsi' : '—'}</span></div>
+          <div class="kv"><span class="k">Penyelesaian terakhir</span><span class="small muted">${d.lastTestAt ? ZB.fmtDate(d.lastTestAt) + ' — ' + ZB.esc(d.lastTestResult || '') : 'Belum pernah'}</span></div>
+          <div class="field mt16"><label class="label">Callback / Webhook URL (daftar di BuatQris)</label>
+            <div style="display:flex;gap:8px"><input class="input mono" readonly value="${ZB.esc(d.callbackUrl)}" onclick="this.select()"><button class="btn btn-sm" type="button" onclick="ZB.copy('${ZB.esc(d.callbackUrl)}')">Salin</button></div></div>
+          <div class="grid g2 mt8" style="gap:8px">
+            <button class="btn btn-sm ${d.mode === 'own' ? 'btn-primary' : ''}" id="qc-mode-own" ${d.connected ? '' : 'disabled'}>Pakai Akun Saya</button>
+            <button class="btn btn-sm ${d.mode === 'platform' ? 'btn-primary' : ''}" id="qc-mode-platform">Pakai Platform ZbPay</button>
+          </div>
+          <p class="tiny muted mt8">Mode akun sendiri: QRIS dibuat dengan kredensial Anda, uang masuk saldo BuatQris Anda (fee BuatQris dipotong di sana), fee platform ZbPay Rp0 untuk transaksi ini.</p>
+        </div>
+        <div class="card">
+          <h3 style="font-weight:750;margin-bottom:16px">Hubungkan / Perbarui Kredensial</h3>
+          <form id="qc-form">
+            <div class="field"><label class="label">BuatQris Account ID *</label><input class="input mono" name="account_id" required placeholder="dari dashboard BuatQris → Open API"></div>
+            <div class="field"><label class="label">BuatQris Secret Token *</label><input class="input mono" name="secret_token" type="password" autocomplete="off" required placeholder="sk_live_… (hanya tampil di sini)"></div>
+            <div class="field"><label class="label">Signing Secret (webhook) *</label><input class="input mono" name="signing_secret" type="password" autocomplete="off" required placeholder="untuk verifikasi X-BuatQris-Signature"></div>
+            <div class="grid g2" style="gap:12px">
+              <div class="field"><label class="label">Metode QRIS</label><select class="input" name="qris_method">
+                <option value="">Default akun BuatQris</option><option value="qris_one">QRIS 1 (qris_one)</option><option value="qris_two">QRIS 2 (qris_two)</option><option value="qris_three">QRIS 3 (qris_three)</option><option value="qris_four">QRIS 4 (qris_four)</option></select></div>
+              <div class="field"><label class="label">Fee BuatQris ditanggung</label><select class="input" name="fee_by"><option value="user">Saya (potong saldo)</option><option value="buyer">Pembeli</option></select></div>
+            </div>
+            <div class="field"><label class="label">Nama UMKM di QR (maks 15 huruf, opsional)</label><input class="input" name="umkm_name" maxlength="15" placeholder="Nama toko Anda"></div>
+            <div id="qc-err"></div>
+            <div class="grid g2" style="gap:10px">
+              <button class="btn btn-primary" type="submit">Simpan Kredensial</button>
+              <button class="btn" type="button" id="qc-test">Uji Koneksi (test=1)</button>
+            </div>
+            <p class="tiny muted mt8">Uji koneksi membuat 1 transaksi sandbox (test=1) di BuatQris untuk memvalidasi kredensial — tanpa uang nyata dan tanpa menambah saldo.</p>
+          </form>
+        </div>
+      </div>`);
+    const setMode = async (mode) => { try { await ZB.api('/api/merchant/qris-connection/mode', { method: 'POST', body: { mode } }); ZB.toast(mode === 'own' ? 'Mode akun BuatQris sendiri aktif.' : 'Mode platform ZbPay aktif.'); ZB.router(); } catch (e) { ZB.toast(e.message, 'err'); } };
+    document.getElementById('qc-mode-own').onclick = () => setMode('own');
+    document.getElementById('qc-mode-platform').onclick = () => setMode('platform');
+    document.getElementById('qc-test').onclick = async () => {
+      const btn = document.getElementById('qc-test'); btn.disabled = true; btn.textContent = 'Menguji…';
+      try { const r = await ZB.api('/api/merchant/qris-connection/test', { method: 'POST', body: {} }); ZB.toast(r.ok ? 'Terhubung: ' + r.message : 'Gagal: ' + r.message, r.ok ? 'ok' : 'err'); }
+      catch (e) { ZB.toast(e.message, 'err'); }
+      btn.disabled = false; btn.textContent = 'Uji Koneksi (test=1)';
+    };
+    document.getElementById('qc-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await ZB.api('/api/merchant/qris-connection', { method: 'POST', body: ZB.formObj(e.target) }); ZB.toast('Kredensial BuatQris tersimpan terenkripsi. Mode akun sendiri aktif.'); ZB.router(); }
+      catch (err) { document.getElementById('qc-err').innerHTML = '<div class="alert alert-error">' + ZB.esc(err.message) + '</div>'; }
     });
   };
 

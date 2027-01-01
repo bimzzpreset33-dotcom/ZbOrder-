@@ -135,14 +135,28 @@ module.exports = function register(route) {
     const code = String(b.code).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
     if (!code || code === 'sandbox') throw err(400, 'VALIDATION_ERROR', 'Kode provider tidak valid / terlarang.');
     if (ctx.store.findOne('payment_providers', (p) => p.code === code)) throw err(409, 'CODE_TAKEN', 'Kode provider sudah dipakai.');
+    const isBq = b.adapterType === 'buatqris';
     const creds = providers.encryptCredentials(ctx.store, b, {});
+    if (isBq) {
+      // BuatQris Open API slots: apiKeyEnc=secret_token, secretEnc=account_id, webhookSecretEnc=signing_secret
+      if (b.bqSecretToken) creds.apiKeyEnc = sec.encryptText(String(b.bqSecretToken).trim(), ctx.store.dir);
+      if (b.bqAccountId) creds.secretEnc = sec.encryptText(String(b.bqAccountId).trim(), ctx.store.dir);
+      if (b.bqSigningSecret) creds.webhookSecretEnc = sec.encryptText(String(b.bqSigningSecret).trim(), ctx.store.dir);
+      if (!creds.baseUrl) creds.baseUrl = providers.BUATQRIS_DEFAULT_BASE;
+    }
+    const config = isBq ? {
+      qrisMethod: String(b.bqQrisMethod || ''),
+      feeBy: b.bqFeeBy === 'buyer' ? 'buyer' : 'user',
+      umkmName: String(b.bqUmkmName || '').slice(0, 15),
+    } : {};
     const p = ctx.store.insert('payment_providers', {
       id: newId('prv_'), code, name: String(b.name).slice(0, 120),
-      adapterType: b.adapterType === 'sandbox' ? 'sandbox' : 'http_signed',
+      adapterType: isBq ? 'buatqris' : (b.adapterType === 'sandbox' ? 'sandbox' : 'http_signed'),
       env: b.env === 'test' ? 'test' : 'live',
       enabled: !!b.enabled, isPrimary: !!b.isPrimary, isFallback: !!b.isFallback,
       supportsPayout: !!b.supportsPayout,
       baseUrl: creds.baseUrl || '', apiKeyEnc: creds.apiKeyEnc || '', secretEnc: creds.secretEnc || '', webhookSecretEnc: creds.webhookSecretEnc || '',
+      config,
       createPath: String(b.createPath || ''), statusPath: String(b.statusPath || ''), pingPath: String(b.pingPath || ''),
       lastTestAt: null, lastTestResult: null, createdAt: nowISO(),
     });
@@ -157,6 +171,17 @@ module.exports = function register(route) {
     const b = ctx.body;
     const creds = providers.encryptCredentials(ctx.store, b, p);
     const patch = { ...creds };
+    if (p.adapterType === 'buatqris') {
+      if (b.bqSecretToken) patch.apiKeyEnc = sec.encryptText(String(b.bqSecretToken).trim(), ctx.store.dir);
+      if (b.bqAccountId) patch.secretEnc = sec.encryptText(String(b.bqAccountId).trim(), ctx.store.dir);
+      if (b.bqSigningSecret) patch.webhookSecretEnc = sec.encryptText(String(b.bqSigningSecret).trim(), ctx.store.dir);
+      const cfg = { ...(p.config || {}) };
+      if (b.bqQrisMethod !== undefined) cfg.qrisMethod = String(b.bqQrisMethod || '');
+      if (b.bqFeeBy !== undefined) cfg.feeBy = b.bqFeeBy === 'buyer' ? 'buyer' : 'user';
+      if (b.bqUmkmName !== undefined) cfg.umkmName = String(b.bqUmkmName || '').slice(0, 15);
+      patch.config = cfg;
+      if (!patch.baseUrl) patch.baseUrl = providers.BUATQRIS_DEFAULT_BASE;
+    }
     if (b.name !== undefined) patch.name = String(b.name).slice(0, 120);
     if (b.enabled !== undefined) patch.enabled = !!b.enabled;
     if (b.isPrimary !== undefined) patch.isPrimary = !!b.isPrimary;
@@ -220,7 +245,8 @@ module.exports = function register(route) {
     if (!t) throw err(404, 'NOT_FOUND', 'Transaksi tidak ditemukan.');
     const provider = ctx.store.findOne('payment_providers', (p) => p.code === t.providerCode);
     if (!provider) throw err(400, 'PROVIDER_NOT_FOUND', 'Provider transaksi tidak ditemukan.');
-    const st = await providers.getAdapter(provider).getStatus(ctx.store, provider, t);
+    const ownMerchant = t.providerMode === 'own' ? ctx.store.byId('merchants', t.merchantId) : null;
+    const st = await providers.getAdapter(provider).getStatus(ctx.store, provider, t, { ownCreds: ownMerchant ? providers.merchantOwnCreds(ctx.store, ownMerchant) : null });
     let applied = null;
     if (t.env === 'live' && st.status && st.status !== 'pending') {
       const r = await providers.processProviderEvent(ctx.store, {

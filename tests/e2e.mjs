@@ -79,10 +79,44 @@ const fakeProvider = http.createServer((req, res) => {
   });
 });
 
+
+/* Fake BuatQris Open API (form-urlencoded, action-based) mimicking the official contract. */
+const BQ = { counter: 1000, testCounter: 0, lastCreate: null };
+const bqProvider = http.createServer((req, res) => {
+  let raw = ''; req.on('data', (c) => raw += c); req.on('end', () => {
+    const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    const form = new URLSearchParams(raw);
+    const action = form.get('action');
+    if (req.method === 'POST' && action === 'api_create_qris') {
+      if (!form.get('account_id') || !form.get('secret_token')) return send(200, { success: false, message: 'kredensial kurang' });
+      BQ.lastCreate = Object.fromEntries(form.entries());
+      const amount = parseInt(form.get('amount') || '0', 10);
+      if (form.get('test') === '1') return send(200, { success: true, data: { transaction_id: 'BQTEST-' + (++BQ.testCounter), qr_url: 'https://fake.local/qr-test.png', payment_url: 'https://fake.local/trx/test', amount, total_amount: amount, status: 'pending' } });
+      const tid = 'BQ' + (++BQ.counter);
+      return send(200, { success: true, data: { transaction_id: tid, qr_url: `https://fake.local/qr/${tid}.png`, payment_url: `https://fake.local/trx/${tid}`, amount, total_amount: amount + 37, status: 'pending' } });
+    }
+    if (req.method === 'POST' && action === 'api_check_status') return send(200, { success: true, data: { status: 'pending', transaction_id: form.get('transaction_id') } });
+    if (req.method === 'POST' && action === 'api_withdraw') {
+      if (!form.get('bank_account')) return send(200, { success: false, message: 'bank_account wajib' });
+      return send(200, { success: true, data: { withdrawal_id: 'WD-BQ-1', status: 'pending', amount: parseInt(form.get('amount') || '0', 10) } });
+    }
+    return send(404, { success: false, message: 'not found' });
+  });
+});
+function bqWebhook(secret, payload) {
+  const raw = JSON.stringify(payload);
+  const sig = crypto.createHmac('sha256', secret).update(raw).digest('hex');
+  return fetch(`${BASE}/api/v1/webhooks/provider/buatqris`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-BuatQris-Signature': `sha256=${sig}`, 'X-BuatQris-Event': payload.event || '', 'X-BuatQris-Delivery': String(payload.transaction_id || payload.withdrawal_id || '') },
+    body: raw,
+  });
+}
+
 function startApp() {
   const child = spawn('node', ['src/server.js'], {
     cwd: path.resolve(path.dirname(new URL(import.meta.url).pathname), '..'),
-    env: { ...process.env, PORT: String(PORT), ZBpay_DATA_DIR: dataDir, ZBpay_ADMIN_EMAIL: 'admin@zbpay.id', ZBpay_ADMIN_PASSWORD: 'AdminZbpay123!', ZBpay_BASE_URL: BASE, ZBpay_WEBHOOK_RETRY_BASE_MS: '1000' },
+    env: { ...process.env, PORT: String(PORT), ZBpay_DATA_DIR: dataDir, ZBpay_ADMIN_EMAIL: 'admin@zbpay.id', ZBpay_ADMIN_PASSWORD: 'AdminZbpay123!', ZBpay_BASE_URL: BASE, ZBpay_WEBHOOK_RETRY_BASE_MS: '1000', ZBpay_BUATQRIS_BASE_URL: 'http://127.0.0.1:3519' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.on('data', (d) => process.stderr.write('[app] ' + d));
@@ -113,6 +147,8 @@ try {
   await new Promise((r) => fakeProvider.listen(0, '127.0.0.1', r));
   const hookPort = hookServer.address().port;
   const fakePort = fakeProvider.address().port;
+  await new Promise((r) => bqProvider.listen(3519, '127.0.0.1', r));
+  const bqPort = 3519;
   await waitHealth(app);
   console.log('ZbPay E2E — data dir:', dataDir);
 
@@ -288,6 +324,77 @@ try {
   const raw = await fetch(BASE + '/api/merchant/api-keys', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: merchant.cookie }, body: JSON.stringify({ env: 'test' }) }).then((x) => x.json());
   eq(raw.error?.code, 'CSRF_TOKEN_INVALID', 'CSRF token required for session mutations');
 
+  /* ===== BuatQris: merchant own-account mode (real money to merchant's BuatQris) ===== */
+  r = await merchant.req('/api/merchant/qris-connection', { method: 'POST', body: { account_id: 'acc-merchant-1', secret_token: 'sk_live_merchant_secret', signing_secret: 'bq-merchant-signing', qris_method: 'qris_two', fee_by: 'user', umkm_name: 'Toko Test' } });
+  eq(r.data.connected, true, 'merchant connects own BuatQris account');
+  r = await merchant.req('/api/merchant/qris-connection/test', { method: 'POST', body: {} });
+  eq(r.data.ok, true, 'BuatQris connection test (test=1) OK');
+  r = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'BQ-OWN-1', amount: 50000, method: 'QRIS' } });
+  eq(r.data.provider, 'buatqris', 'own-account txn provider buatqris');
+  eq(r.data.fee, 0, 'own-account: ZbPay fee 0 (BuatQris fee lives in merchant account)');
+  eq(BQ.lastCreate?.action, 'api_create_qris', 'BuatQris api_create_qris called');
+  eq(BQ.lastCreate?.account_id, 'acc-merchant-1', 'merchant credentials used (money to their account)');
+  const bqOwnId = r.data.transaction_id;
+  let gt = await apiKeyReq(`/api/v1/transactions/${bqOwnId}`, { key: liveKey, secret: liveSecret });
+  eq(gt.data.provider_mode, 'own', 'own-account mode recorded');
+  eq(gt.data.payable_amount, 50037, 'payable includes provider unique code');
+  const bqOwnRef = gt.data.provider_ref;
+  ok(!!bqOwnRef, 'BuatQris transaction_id stored');
+  let bw = await bqWebhook('WRONG-SECRET', { event: 'payment.success', transaction_id: bqOwnRef, status: 'success', amount: 50000, total_amount: 50037, credit_amount: 49800, admin_fee: 200, is_test: false });
+  eq((await bw.json()).error?.code, 'INVALID_SIGNATURE', 'BuatQris bad signature rejected');
+  const bqPayload = { event: 'payment.success', transaction_id: bqOwnRef, status: 'success', amount: 50000, total_amount: 50037, credit_amount: 49800, admin_fee: 200, is_test: false, paid_at: '2027-01-01T10:00:00+07:00' };
+  bw = await bqWebhook('bq-merchant-signing', bqPayload);
+  let bwj = await bw.json();
+  eq(bwj.data.received, true, 'BuatQris webhook accepted');
+  gt = await apiKeyReq(`/api/v1/transactions/${bqOwnId}`, { key: liveKey, secret: liveSecret });
+  eq(gt.data.status, 'SUCCESS', 'own-account txn SUCCESS via BuatQris webhook');
+  r = await apiKeyReq('/api/v1/balance', { key: liveKey, secret: liveSecret });
+  eq(r.data.available, 73875 + 49800, 'own-account ledger mirrors BuatQris credit_amount');
+  bw = await bqWebhook('bq-merchant-signing', bqPayload);
+  bwj = await bw.json();
+  eq(bwj.data.duplicate, true, 'BuatQris redelivery idempotent');
+  r = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'BQ-OWN-TEST', amount: 20000, method: 'QRIS' } });
+  const bqTestId = r.data.transaction_id;
+  gt = await apiKeyReq(`/api/v1/transactions/${bqTestId}`, { key: liveKey, secret: liveSecret });
+  bw = await bqWebhook('bq-merchant-signing', { event: 'payment.success', transaction_id: gt.data.provider_ref, status: 'success', amount: 20000, total_amount: 20037, credit_amount: 19800, admin_fee: 200, is_test: true });
+  bwj = await bw.json();
+  eq(bwj.error?.code, 'TEST_EVENT_ON_LIVE', 'is_test event rejected on live txn');
+  gt = await apiKeyReq(`/api/v1/transactions/${bqTestId}`, { key: liveKey, secret: liveSecret });
+  eq(gt.data.status, 'PENDING', 'live txn still pending after is_test attack');
+  await apiKeyReq(`/api/v1/transactions/${bqTestId}/cancel`, { method: 'POST', key: liveKey, secret: liveSecret, body: {} });
+
+  /* ===== BuatQris platform mode + payout via api_withdraw ===== */
+  r = await admin.req('/api/admin/providers');
+  const bqProv = r.data.find((x) => x.code === 'buatqris');
+  ok(!!bqProv, 'seeded buatqris provider exists');
+  await admin.req(`/api/admin/providers/${providerId}`, { method: 'PATCH', body: { isPrimary: false } });
+  r = await admin.req(`/api/admin/providers/${bqProv.id}`, { method: 'PATCH', body: { bqAccountId: 'acc-platform', bqSecretToken: 'sk_live_platform_secret', bqSigningSecret: 'bq-platform-signing', bqQrisMethod: 'qris_two', bqFeeBy: 'user', enabled: true, isPrimary: true, supportsPayout: true, baseUrl: `http://127.0.0.1:${bqPort}` } });
+  eq(r.data.status, 'ACTIVE', 'platform BuatQris provider ACTIVE');
+  eq(r.data.bqAccountId, 'acc-platform', 'admin sees account_id (secret token never returned)');
+  r = await merchant.req('/api/merchant/qris-connection/mode', { method: 'POST', body: { mode: 'platform' } });
+  eq(r.data.mode, 'platform', 'merchant switched to platform mode');
+  r = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'BQ-PLAT-1', amount: 20000, method: 'QRIS' } });
+  eq(r.data.provider, 'buatqris', 'platform txn via BuatQris');
+  eq(r.data.fee, 300, 'platform fee 1.5% of 20000');
+  const bqPlatId = r.data.transaction_id;
+  gt = await apiKeyReq(`/api/v1/transactions/${bqPlatId}`, { key: liveKey, secret: liveSecret });
+  eq(gt.data.provider_mode, 'platform', 'platform mode recorded');
+  bw = await bqWebhook('bq-platform-signing', { event: 'payment.success', transaction_id: gt.data.provider_ref, status: 'success', amount: 20000, total_amount: 20037, credit_amount: 19800, admin_fee: 200, is_test: false });
+  bwj = await bw.json();
+  eq(bwj.data.received, true, 'platform BuatQris webhook accepted');
+  r = await apiKeyReq('/api/v1/balance', { key: liveKey, secret: liveSecret });
+  eq(r.data.available, 73875 + 49800 + 19700, 'platform net credited (ZbPay fee 1.5%)');
+  r = await merchant.req('/api/merchant/payouts', { method: 'POST', body: { amount: 10000, bankName: 'BCA', accountName: 'Toko Test', accountNumber: '1234567890' } });
+  eq(r.data.status, 'PROCESSING', 'platform payout initiated via BuatQris api_withdraw');
+  eq(r.data.providerRef, 'WD-BQ-1', 'withdrawal id from BuatQris');
+  r = await apiKeyReq('/api/v1/balance', { key: liveKey, secret: liveSecret });
+  eq(r.data.available, 73875 + 49800 + 19700 - 10000, 'payout journal moved available to paidout');
+  bw = await bqWebhook('bq-platform-signing', { event: 'withdrawal.approved', withdrawal_id: 'WD-BQ-1', transaction_id: 'WD-BQ-1', status: 'approved', amount: 10000 });
+  bwj = await bw.json();
+  eq(bwj.data.received, true, 'withdrawal webhook accepted');
+  r = await merchant.req('/api/merchant/payouts');
+  eq(r.data[0].status, 'SUCCESS', 'payout SUCCESS after BuatQris withdrawal.approved');
+
   /* persistence across restart */
   app.kill('SIGTERM');
   await new Promise((res) => setTimeout(res, 600));
@@ -299,12 +406,14 @@ try {
   r = await apiKeyReq(`/api/v1/transactions/${liveId}`, { key: liveKey, secret: liveSecret });
   eq(r.data.status, 'SUCCESS', 'live transaction persisted across restart');
   r = await apiKeyReq('/api/v1/balance', { key: testKey, secret: testSecret });
-  eq(r.data.available, 73875, 'ledger persisted across restart');
+  eq(r.data.available, 133375, 'ledger persisted across restart');
+  r = await apiKeyReq(`/api/v1/transactions/${bqOwnId}`, { key: liveKey, secret: liveSecret });
+  eq(r.data.status, 'SUCCESS', 'BuatQris own-account transaction persisted across restart');
 
   console.log(`\nResult: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
 } finally {
   try { app.kill('SIGTERM'); } catch {}
-  hookServer.close(); fakeProvider.close();
+  hookServer.close(); fakeProvider.close(); bqProvider.close();
   setTimeout(() => process.exit(process.exitCode || 0), 400);
 }
