@@ -22,7 +22,7 @@ export default function BalancePage() {
     finally { setBusy(false); }
   }
 
-  const b = bal.data?.balances || { available: 0, pending: 0, paidout: 0 };
+  const b = bal.data?.balances || { available: 0, withdrawable: 0, pending: 0, paidout: 0 };
   const entries = bal.data?.entries?.items || [];
 
   return (
@@ -30,24 +30,24 @@ export default function BalancePage() {
       <PageHead title="Saldo & Payout" sub="Saldo berasal dari jurnal double-entry atas transaksi SUCCESS terkonfirmasi provider — bukan dari transaksi pending." />
       <ErrBox msg={bal.error || payouts.error} />
       <div className="grid g3 mt24">
-        <StatCard label="Tersedia untuk Payout" value={fmtRp(b.available)} />
+        <StatCard label="Bisa Ditarik" value={fmtRp(b.withdrawable)} />
         <StatCard label="Pending (belum lunas)" value={fmtRp(b.pending)} />
-        <StatCard label="Sudah Di-Payout" value={fmtRp(b.paidout)} />
+        <StatCard label="Ditarik / Diproses" value={fmtRp(b.paidout)} />
       </div>
 
       <div className="grid g2 mt24" style={{ alignItems: 'start' }}>
         <div className="card">
           <h3 style={{ marginBottom: 6 }}>Ajukan Pencairan</h3>
-          <p className="muted small mb16">Min. pencairan mengikuti aturan provider. Pada mode akun BuatQris sendiri, dana nyata berada di saldo BuatQris Anda — tarik langsung dari dashboard BuatQris.</p>
+          <p className="muted small mb16">Minimal Rp10.000. Admin mentransfer ke GoPay, DANA, ShopeePay, OVO, atau bank Anda. Uang uji (sandbox) tidak bisa ditarik; uang mode akun BuatQris sendiri ditarik dari dashboard BuatQris.</p>
           {errMsg && <div className="alert alert-error">{errMsg}</div>}
           <form onSubmit={submitPayout}>
-            <div className="field"><label className="label">Nominal (Rp) *</label><input className="input" type="number" min="10000" required value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder={'maks ' + b.available} /></div>
-            <div className="field"><label className="label">Bank / E-wallet *</label><input className="input" required value={form.bankName} onChange={(e) => setForm({ ...form, bankName: e.target.value })} placeholder="BCA / BRI / DANA ..." /></div>
+            <div className="field"><label className="label">Nominal (Rp) *</label><input className="input" type="number" min="10000" required value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder={'maks ' + b.withdrawable} /></div>
+            <div className="field"><label className="label">Bank / E-wallet *</label><input className="input" required value={form.bankName} onChange={(e) => setForm({ ...form, bankName: e.target.value })} placeholder="GoPay / DANA / ShopeePay / BCA ..." list="tujuan" /><datalist id="tujuan">{['GoPay', 'DANA', 'ShopeePay', 'OVO', 'BCA', 'BRI', 'BNI', 'Mandiri', 'SeaBank', 'Bank Jago'].map((n) => <option key={n} value={n} />)}</datalist></div>
             <div className="grid g2">
               <div className="field"><label className="label">Nama pemilik rekening *</label><input className="input" required value={form.accountName} onChange={(e) => setForm({ ...form, accountName: e.target.value })} /></div>
-              <div className="field"><label className="label">Nomor rekening *</label><input className="input mono" required value={form.accountNumber} onChange={(e) => setForm({ ...form, accountNumber: e.target.value })} /></div>
+              <div className="field"><label className="label">Nomor rekening / HP *</label><input className="input mono" required value={form.accountNumber} onChange={(e) => setForm({ ...form, accountNumber: e.target.value })} /></div>
             </div>
-            <button className="btn btn-primary btn-block" disabled={busy} type="submit">{busy ? 'Mengajukan…' : 'Ajukan Payout'}</button>
+            <button className="btn btn-primary btn-block" disabled={busy} type="submit">{busy ? 'Mengajukan…' : 'Tarik Dana'}</button>
           </form>
           <h3 style={{ marginTop: 28, marginBottom: 10 }}>Riwayat Payout</h3>
           {!payouts.data?.length && <p className="muted small">Belum ada payout.</p>}

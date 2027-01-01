@@ -178,7 +178,15 @@ function merchantBalances(store, merchantId) {
   }
   const pending = store.find('transactions', (t) => t.merchantId === merchantId && t.status === 'PENDING')
     .reduce((s, t) => s + t.netAmount, 0);
-  return { available, pending, paidout, currency: 'IDR' };
+  // Only money ZbPay really holds can be withdrawn: never sandbox (TEST) payments, and never
+  // own-account payments, which already sit in the merchant's own BuatQris balance.
+  let real = 0;
+  for (const e of store.find('ledger_entries', (x) => x.accountCode === `merchant:${merchantId}:available`)) {
+    const t = e.transactionId && store.byId('transactions', e.transactionId);
+    if (t && (t.env !== 'live' || t.providerMode === 'own')) continue;
+    real += e.credit - e.debit;
+  }
+  return { available, withdrawable: Math.max(0, Math.min(real, available)), pending, paidout, currency: 'IDR' };
 }
 
 /* ---------- transaction lifecycle ---------- */

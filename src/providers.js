@@ -368,6 +368,11 @@ async function createTransaction(store, { merchant, externalId, amount, method =
   txn.providerPaymentUrl = created.checkoutUrl || null;
   if (Number.isInteger(created.adminFee)) txn.providerFee = created.adminFee;
   if (Number.isInteger(created.creditAmount)) txn.providerCreditAmount = created.creditAmount;
+  // Platform mode: never credit a merchant more than BuatQris actually credits us.
+  if (env === 'live' && !ownMode && Number.isInteger(created.creditAmount) && created.creditAmount < txn.netAmount) {
+    txn.netAmount = created.creditAmount;
+    txn.fee = amount - created.creditAmount;
+  }
   if (created.expiresAt) txn.expiresAt = new Date(created.expiresAt).toISOString();
   if (created.totalAmount && Number.isInteger(created.totalAmount) && created.totalAmount > 0) txn.payableAmount = created.totalAmount;
   txn.checkoutPath = `/checkout/${txn.id}`;
@@ -416,6 +421,10 @@ async function processProviderEvent(store, { providerCode, eventId, statusRaw, t
   const patch = {};
   if (adminFee !== null && adminFee !== undefined && Number.isFinite(Number(adminFee))) patch.providerFee = parseInt(adminFee, 10);
   if (creditAmount !== null && creditAmount !== undefined && Number.isFinite(Number(creditAmount))) patch.providerCreditAmount = parseInt(creditAmount, 10);
+  if (txn.env === 'live' && txn.providerMode !== 'own' && patch.providerCreditAmount < txn.netAmount) {
+    patch.netAmount = patch.providerCreditAmount;
+    patch.fee = txn.amount - patch.providerCreditAmount;
+  }
   if (totalAmount !== null && totalAmount !== undefined && Number.isFinite(Number(totalAmount))) patch.payableAmount = parseInt(totalAmount, 10);
   const current = Object.keys(patch).length ? store.update('transactions', txn.id, patch) : txn;
   const updated = await domain.transitionTransaction(store, current, mapped, { paidAt: paidAt || null, providerRef: providerRef || current.providerRef });

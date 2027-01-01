@@ -78,7 +78,7 @@ export function Toaster() {
 const BADGE_MAP = {
   SUCCESS: 'b-ok', ACTIVE: 'b-ok', APPROVED: 'b-ok', ok: 'b-ok', active: 'b-ok', success: 'b-ok', CLOSED: 'b-ok',
   PENDING: 'b-pending', UNDER_REVIEW: 'b-pending', NOT_REQUESTED: 'b-neutral', PROCESSING: 'b-pending',
-  PENDING_PROVIDER: 'b-pending', PENDING_PROVIDER_ACTIVATION: 'b-pending', OPEN: 'b-pending', pending: 'b-pending',
+  PENDING_TRANSFER: 'b-pending', PENDING_PROVIDER: 'b-pending', PENDING_PROVIDER_ACTIVATION: 'b-pending', OPEN: 'b-pending', pending: 'b-pending',
   FAILED: 'b-fail', REJECTED: 'b-fail', SUSPENDED: 'b-fail', DISABLED: 'b-fail', NOT_CONFIGURED: 'b-fail', revoked: 'b-fail', disabled: 'b-fail', failed: 'b-fail',
   EXPIRED: 'b-expired', REFUNDED: 'b-expired', CANCELLED: 'b-neutral',
 };

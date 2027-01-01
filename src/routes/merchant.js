@@ -261,23 +261,21 @@ module.exports = function register(route) {
     requireFields(ctx.body, ['amount', 'bankName', 'accountName', 'accountNumber']);
     const amount = toIntAmount(ctx.body.amount);
     const bal = domain.merchantBalances(ctx.store, ctx.merchant.id);
-    if (amount <= 0 || amount > bal.available) throw err(400, 'INSUFFICIENT_BALANCE', `Saldo tersedia tidak mencukupi. Saldo tersedia: Rp${bal.available}.`);
-    const ownMode = providers.merchantOwnConfigured(ctx.store, ctx.merchant);
+    if (amount < 10000) throw err(400, 'AMOUNT_TOO_SMALL', 'Minimal penarikan Rp10.000.');
+    if (amount > bal.withdrawable) throw err(400, 'INSUFFICIENT_BALANCE', `Saldo yang bisa ditarik tidak mencukupi: Rp${bal.withdrawable}.`);
     const provider = providers.resolveProvider(ctx.store, 'live');
-    const payoutSupported = !ownMode && !!(provider && provider.supportsPayout);
+    const automatic = !!(provider && provider.supportsPayout);
     const payout = ctx.store.insert('payouts', {
       id: newId('po_'), merchantId: ctx.merchant.id, amount,
       bankName: String(ctx.body.bankName).slice(0, 60), accountName: String(ctx.body.accountName).slice(0, 80),
       accountNumberEnc: sec.encryptText(String(ctx.body.accountNumber), ctx.store.dir),
       accountNumberLast4: String(ctx.body.accountNumber).slice(-4),
-      status: payoutSupported ? 'PROCESSING' : 'PENDING_PROVIDER',
-      providerCode: provider ? provider.code : null,
-      note: payoutSupported ? '' : (ownMode
-        ? 'Mode akun BuatQris sendiri: saldo nyata Anda berada di akun BuatQris Anda — tarik dana langsung dari dashboard BuatQris. Pencatatan ZbPay ini hanya referensi, dana tidak dipindahkan ZbPay.'
-        : 'Fitur pencairan belum aktif: provider pembayaran production belum mendukung payout. Dana TIDAK dipindahkan.'),
+      status: automatic ? 'PROCESSING' : 'PENDING_TRANSFER',
+      providerCode: automatic ? provider.code : 'manual',
+      note: automatic ? '' : 'Menunggu admin mentransfer dana.',
       createdAt: nowISO(), processedAt: null,
     });
-    if (payoutSupported) {
+    if (automatic) {
       try {
         const adapter = providers.getAdapter(provider);
         const r = await adapter.initiatePayout(ctx.store, provider, payout);
@@ -287,6 +285,10 @@ module.exports = function register(route) {
         ctx.store.update('payouts', payout.id, { status: 'FAILED', note: e.message });
         throw err(502, 'PAYOUT_FAILED', e.message);
       }
+    } else {
+      // Reserve the balance now so it cannot be requested twice.
+      domain.postPayout(ctx.store, payout);
+      domain.notifyAdmins(ctx.store, { type: 'payout.requested', title: 'Permintaan penarikan', message: `${ctx.merchant.businessName}: Rp${amount} ke ${payout.bankName}` });
     }
     ctx.ok(payout, 201);
   });
