@@ -1,0 +1,15 @@
+{
+  "name": "zbpay",
+  "version": "1.0.0",
+  "description": "ZbPay by Bimz Studio — production payment gateway platform (QRIS via licensed provider adapters, merchant dashboard, admin panel, ledger, webhooks)",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js",
+    "test": "node tests/e2e.mjs"
+  },
+  "engines": { "node": ">=18" },
+  "license": "UNLICENSED",
+  "private": true
+}
