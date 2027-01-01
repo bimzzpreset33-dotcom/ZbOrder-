@@ -7,7 +7,8 @@ export const dynamic = 'force-dynamic';
 
 const FEATURES = [
   ['⬢', 'QRIS Dinamis via BuatQris Resmi', 'Terintegrasi langsung dengan Open API BuatQris (provider yang sama dengan Kayle Pay). Merchant dapat menghubungkan akun BuatQris miliknya sendiri — dana masuk langsung ke saldo BuatQris merchant. Tanpa kredensial terhubung, tidak ada QRIS production yang diterbitkan.'],
-  ['⇄', 'REST API Merchant v1', 'Buat transaksi, cek status, batalkan, saldo & akun lewat API key zbpay_test_/zbpay_live_, idempotency-key, rate limit, dan signature HMAC opsional.'],
+  ['⇄', 'Statis → Dinamis Otomatis', 'Admin mengupload QRIS statis (bank/e-wallet). Sistem membuat QRIS dinamis ber-nominal apa pun dari payload EMVCo aslinya — nominal terisi otomatis, pelanggan tinggal scan & bayar.'],
+  ['⇄', 'REST API Merchant v1', 'Buat transaksi, cek status, batalkan, saldo & akun lewat API key zbpay_id_test_/zbpay_id_live_, idempotency-key, rate limit, dan signature HMAC opsional.'],
   ['⌘', 'Webhook & Callback Aman', 'Event transaction.* ditandatangani HMAC-SHA256 (t=…,v1=…), timestamp anti-replay, retry exponential backoff, dan riwayat delivery lengkap. Webhook BuatQris diverifikasi dengan signing secret yang benar per transaksi.'],
   ['▦', 'Dashboard Merchant', 'Statistik transaksi harian/mingguan/bulanan dari database PostgreSQL, API keys, webhook, saldo ledger, payout, dan pengajuan akses production.'],
   ['⚖', 'Ledger Double-Entry', 'Pisahkan gross, fee provider, fee ZbPay, dan net. Saldo hanya berasal dari transaksi SUCCESS terkonfirmasi — tidak pernah dari pending.'],
@@ -65,12 +66,12 @@ export default async function HomePage() {
           <div className="eyebrow">Fitur Platform</div>
           <h2>Dibangun seperti payment gateway sungguhan</h2>
           <p className="sub">Setiap status pembayaran berasal dari verifikasi server-ke-server BuatQris — bukan tombol konfirmasi pengguna.</p>
-          <div className="grid g3 mt32">
-            {FEATURES.map(([ic, t, d]) => (
-              <div className="card card-hover" key={t}>
-                <div className="feat-icon">{ic}</div>
-                <h3 style={{ fontSize: '1.08rem', marginBottom: 8 }}>{t}</h3>
-                <p className="muted small">{d}</p>
+          <div className="tile-grid mt32">
+            {FEATURES.map(([ic, t, d], i) => (
+              <div className="app-tile" key={t}>
+                <div className={'tile-ic ' + ['t-yellow', 't-mint', 't-pink', 't-blue'][i % 4]}>{ic}</div>
+                <h3>{t}</h3>
+                <p>{d}</p>
               </div>
             ))}
           </div>

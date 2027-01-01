@@ -20,6 +20,7 @@
 const { newId, nowISO, newTransactionId, err } = require('./util');
 const { encryptText, decryptText, hmacHex, safeEqualHex } = require('./security');
 const domain = require('./domain');
+const qrisLib = require('./qris');
 
 const BUATQRIS_DEFAULT_BASE = 'https://api.buatqris.site';
 
@@ -53,6 +54,7 @@ function merchantOwnCreds(store, merchant) {
 }
 function isConfigured(p) {
   if (p.adapterType === 'sandbox') return true;
+  if (p.adapterType === 'qris_static') return true; // pseudo-provider backed by the admin static-QRIS pool
   if (p.adapterType === 'buatqris') return !!(p.apiKeyEnc && p.secretEnc);
   return !!(p.baseUrl && p.apiKeyEnc && p.secretEnc);
 }
@@ -93,7 +95,23 @@ function resolveProvider(store, env, merchant = null) {
   }
   const live = store.find('payment_providers', (p) => p.env === 'live' && p.adapterType !== 'sandbox');
   const usable = live.filter((p) => p.enabled && isConfigured(p));
-  return usable.find((p) => p.isPrimary) || usable[0] || null;
+  const configured = usable.find((p) => p.isPrimary) || usable[0] || null;
+  if (configured) return configured;
+  // Admin static-QRIS pool: dynamic QRIS generated from the admin's uploaded
+  // static QRIS accounts. Money settles into the owning account; confirmation
+  // is manual (admin verifies the mutation) because static QRIS has no webhook.
+  const account = pickStaticAccount(store);
+  if (account) {
+    return { id: 'static-pool', code: 'qris_static', name: 'QRIS Dinamis dari QRIS Statis (ZbPay)', adapterType: 'qris_static', env: 'live', enabled: true, supportsPayout: false, baseUrl: '' };
+  }
+  return null;
+}
+
+/** Least-used active static QRIS account (round-robin across the admin's accounts). */
+function pickStaticAccount(store) {
+  const active = store.find('static_qris_accounts', (a) => a.isActive !== false);
+  if (!active.length) return null;
+  return active.slice().sort((a, b) => ((a.useCount || 0) - (b.useCount || 0)) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')))[0];
 }
 
 async function httpJson(url, { method = 'GET', headers = {}, body = null, timeoutMs = 15000 } = {}) {
@@ -307,9 +325,45 @@ const httpSignedAdapter = {
   },
 };
 
+/* ---------- qris_static adapter: admin static QRIS → dynamic QRIS ---------- */
+const qrisStaticAdapter = {
+  async createTransaction(store, provider, ctx) {
+    const account = pickStaticAccount(store);
+    if (!account) throw err(400, 'PROVIDER_NOT_CONFIGURED', 'PENDING PROVIDER ACTIVATION: belum ada akun QRIS statis aktif. Admin dapat mengupload QRIS statis di Admin → QRIS Statis.');
+    const staticPayload = decryptText(account.payloadEnc, store.dir);
+    const dynamicPayload = qrisLib.toDynamic(staticPayload, ctx.amount); // throws INVALID_QRIS / AMOUNT_TOO_LARGE
+    let qrImageUrl = null;
+    try {
+      const QRCode = require('qrcode');
+      const svg = await QRCode.toString(dynamicPayload, { type: 'svg', margin: 1, width: 512 });
+      qrImageUrl = 'data:image/svg+xml;base64,' + Buffer.from(String(svg)).toString('base64');
+    } catch (e) { /* qrPayload is still returned; checkout renders it client-side */ }
+    store.update('static_qris_accounts', account.id, { useCount: (account.useCount || 0) + 1, lastUsedAt: nowISO() });
+    return {
+      providerRef: `static:${account.id}`, qrPayload: dynamicPayload, qrImageUrl, checkoutUrl: null,
+      staticAccountId: account.id, staticAccountLabel: account.label,
+    };
+  },
+  async getStatus(store, provider, txn) {
+    // Static QRIS cannot be polled — status only changes via admin mutation confirmation.
+    return { status: txn.status === 'SUCCESS' ? 'success' : 'pending', providerRef: txn.providerRef, amount: txn.amount };
+  },
+  async testConnection(store, provider) {
+    const account = pickStaticAccount(store);
+    if (!account) return { ok: false, message: 'Belum ada akun QRIS statis aktif.' };
+    try {
+      const parsed = qrisLib.parseStaticQris(decryptText(account.payloadEnc, store.dir));
+      return { ok: true, message: `QRIS statis valid${parsed.merchantName ? ' — ' + parsed.merchantName : ''}` };
+    } catch (e) {
+      return { ok: false, message: e.message };
+    }
+  },
+};
+
 function getAdapter(p) {
   if (p.adapterType === 'sandbox') return sandboxAdapter;
   if (p.adapterType === 'buatqris') return buatqrisAdapter;
+  if (p.adapterType === 'qris_static') return qrisStaticAdapter;
   return httpSignedAdapter;
 }
 
@@ -346,7 +400,8 @@ async function createTransaction(store, { merchant, externalId, amount, method =
   const txn = {
     id: newTransactionId(), merchantId: merchant.id, externalId: externalId || null,
     amount, fee: fees.fee, netAmount: fees.netAmount, method, env, status: 'PENDING',
-    providerCode: provider.code, providerMode: ownMode ? 'own' : (env === 'live' ? 'platform' : 'sandbox'),
+    providerCode: provider.code,
+    providerMode: ownMode ? 'own' : (provider.adapterType === 'qris_static' ? 'static_qris' : (env === 'live' ? 'platform' : 'sandbox')),
     providerRef: null, qrPayload: null, qrImageUrl: null,
     payableAmount: amount, providerFee: null, providerCreditAmount: null,
     description: description || '', idempotencyKey: idempotencyKey || null,
@@ -359,6 +414,11 @@ async function createTransaction(store, { merchant, externalId, amount, method =
     ownCreds: ownMode ? merchantOwnCreds(store, merchant) : null,
   });
   txn.providerRef = created.providerRef;
+  if (created.staticAccountId) {
+    txn.staticQrisAccountId = created.staticAccountId;
+    txn.staticQrisLabel = created.staticAccountLabel || null;
+    txn.confirmationMode = 'manual_mutation';
+  }
   txn.qrPayload = created.qrPayload || null;
   txn.qrImageUrl = created.qrImageUrl || (created.qrImageBase64 && created.qrImageBase64.startsWith('data:') ? created.qrImageBase64 : null);
   txn.providerPaymentUrl = created.checkoutUrl || null;
@@ -446,5 +506,5 @@ module.exports = {
   providerPublic, isConfigured, displayStatus, resolveProvider, getAdapter,
   createTransaction, processProviderEvent, verifyProviderSignature, verifyBuatqrisSignature,
   encryptCredentials, providerCredentials, buatqrisCreds, merchantOwnCreds, merchantOwnConfigured,
-  sandboxAdapter, httpSignedAdapter, buatqrisAdapter, BUATQRIS_DEFAULT_BASE,
+  sandboxAdapter, httpSignedAdapter, buatqrisAdapter, qrisStaticAdapter, pickStaticAccount, BUATQRIS_DEFAULT_BASE,
 };

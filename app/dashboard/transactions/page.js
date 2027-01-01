@@ -54,11 +54,12 @@ export default function TransactionsPage() {
         <form onSubmit={create}>
           <div className="grid g2">
             <div className="field"><label className="label">Nominal (Rp) *</label><input className="input" type="number" min="1" required value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></div>
-            <div className="field"><label className="label">Environment</label>
-              <select className="input" value={form.env} onChange={(e) => setForm({ ...form, env: e.target.value })}>
-                <option value="test">TEST · Sandbox</option>
-                <option value="live">LIVE · Production</option>
-              </select>
+            <div className="field"><label className="label">Environment — Sandbox atau Live</label>
+              <div className="env-toggle">
+                <button type="button" className={form.env === 'test' ? 'active-test' : ''} onClick={() => setForm({ ...form, env: 'test' })}>SANDBOX · TEST</button>
+                <button type="button" className={form.env === 'live' ? 'active-live' : ''} onClick={() => setForm({ ...form, env: 'live' })}>LIVE · PRODUCTION</button>
+              </div>
+              <p className="tiny muted mt8">{form.env === 'live' ? 'Live membutuhkan persetujuan produksi admin. QRIS dinamis asli diterbitkan provider (BuatQris / QRIS statis admin terkonversi).' : 'Sandbox tidak melibatkan uang nyata.'}</p>
             </div>
           </div>
           <div className="field"><label className="label">External ID (opsional)</label><input className="input mono" value={form.external_id} onChange={(e) => setForm({ ...form, external_id: e.target.value })} placeholder="order-1742" /></div>

@@ -11,12 +11,16 @@
     "test": "node tests/e2e.mjs"
   },
   "dependencies": {
+    "jsqr": "^1.4.0",
     "next": "^15.3.0",
     "pg": "^8.13.1",
+    "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
-  "engines": { "node": ">=18.18" },
+  "engines": {
+    "node": ">=18.18"
+  },
   "license": "UNLICENSED",
   "private": true
 }

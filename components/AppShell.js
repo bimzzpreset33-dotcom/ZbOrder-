@@ -22,8 +22,9 @@ const ADMIN_LINKS = [
   { href: '/admin/merchants', icon: '♟', label: 'Merchant' },
   { href: '/admin/production', icon: '✓', label: 'Persetujuan Production' },
   { group: 'Operasional' },
+  { href: '/admin/static-qris', icon: '⬢', label: 'QRIS Statis → Dinamis' },
   { href: '/admin/transactions', icon: '⇄', label: 'Transaksi' },
-  { href: '/admin/providers', icon: '⬢', label: 'Provider Pembayaran' },
+  { href: '/admin/providers', icon: '⚿', label: 'Provider Pembayaran' },
   { href: '/admin/fees', icon: '%', label: 'Pengaturan Fee' },
   { href: '/admin/payouts', icon: '⚖', label: 'Payout' },
   { group: 'Sistem' },
@@ -92,6 +93,29 @@ export default function AppShell({ kind, title, children }) {
   const links = kind === 'admin' ? ADMIN_LINKS : MERCHANT_LINKS;
   const home = kind === 'admin' ? '/admin' : '/dashboard';
   const isActive = (href) => (href === home ? pathname === href : pathname.startsWith(href));
+  const bnav = kind === 'admin'
+    ? {
+        items: [
+          { href: '/admin', icon: '⌂', label: 'Beranda' },
+          { href: '/admin/merchants', icon: '♟', label: 'Merchant' },
+        ],
+        center: { href: '/admin/static-qris', glyph: '⬢', label: 'QRIS' },
+        tail: [
+          { href: '/admin/providers', icon: '⚿', label: 'Provider' },
+          { href: '/admin/logs', icon: '≡', label: 'Lainnya' },
+        ],
+      }
+    : {
+        items: [
+          { href: '/dashboard', icon: '⌂', label: 'Beranda' },
+          { href: '/dashboard/transactions', icon: '⇄', label: 'Pesanan' },
+        ],
+        center: { href: '/dashboard/transactions', glyph: '＋', label: 'Buat QRIS' },
+        tail: [
+          { href: '/dashboard/balance', icon: '⚖', label: 'Saldo' },
+          { href: '/dashboard/profile', icon: '♟', label: 'Lainnya' },
+        ],
+      };
 
   return (
     <div className="shell">
@@ -127,6 +151,22 @@ export default function AppShell({ kind, title, children }) {
         </div>
         <div className="content">{children}</div>
       </div>
+      <nav className="bottomnav" aria-label="Navigasi bawah">
+        {bnav.items.map((l) => (
+          <Link key={l.href} href={l.href} className={'bnav-item' + (isActive(l.href) ? ' active' : '')}>
+            <span className="bic">{l.icon}</span>{l.label}
+          </Link>
+        ))}
+        <div className="bnav-fab-wrap">
+          <Link href={bnav.center.href} className="bnav-fab" aria-label={bnav.center.label}>{bnav.center.glyph}</Link>
+          {bnav.center.label}
+        </div>
+        {bnav.tail.map((l) => (
+          <Link key={l.href} href={l.href} className={'bnav-item' + (isActive(l.href) ? ' active' : '')}>
+            <span className="bic">{l.icon}</span>{l.label}
+          </Link>
+        ))}
+      </nav>
     </div>
   );
 }

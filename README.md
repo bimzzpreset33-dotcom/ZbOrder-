@@ -75,6 +75,17 @@ ZbPay terintegrasi langsung dengan **Open API BuatQris** (`https://api.buatqris.
 
 Pengaman yang berlaku di kedua mode: signature webhook diverifikasi dengan signing secret yang sesuai per transaksi, event `is_test` **ditolak** untuk transaksi live, nominal webhook wajib sama dengan tagihan, dan redelivery webhook idempotent. `api_check_status` dibatasi BuatQris 1×/20detik/transaksi — dipakai hanya untuk rekonsiliasi admin (dengan cache 19 detik).
 
+## QRIS statis → dinamis (mode admin)
+
+Selain BuatQris, administrator dapat mengupload **QRIS statis** miliknya (bank/e-wallet apa pun, satu akun per QRIS statis) di **Admin → QRIS Statis → Dinamis**. Sistem mengubah payload EMVCo statis menjadi QRIS dinamis (`01`="12", nominal sebagai tag 54, CRC16 dihitung ulang — modul `src/qris.js`) sehingga pelanggan membayar tepat sebesar tagihan. Ada juga halaman **test-convert** untuk mencoba konversi dengan nominal bebas sebelum disimpan.
+
+- Prioritas provider live: akun BuatQris merchant sendiri → BuatQris platform / provider http_signed terkonfigurasi → pool QRIS statis admin.
+- Pembayaran masuk ke akun bank/e-wallet **pemilik QRIS statis** yang dipakai (rotasi least-used antar-akun). Saldo setiap merchant tetap dicatat terpisah di ledger ZbPay.
+- QRIS statis **tidak memiliki webhook**, jadi status lunas tidak dapat dideteksi otomatis: admin memeriksa mutasi pada akun pemilik QRIS lalu menekan **Konfirmasi Diterima** (detail transaksi) — pembayaran tidak pernah dapat dikonfirmasi oleh pembeli sendiri. Semua konfirmasi tercatat di audit log, lalu ledger diposting dan webhook merchant `transaction.success` dikirim.
+- Payout pada mode ini bersifat manual: merchant mengajukan penarikan ke GoPay/Dana/ShopeePay/OVO/rekeningnya, admin mentransfer nyata lalu menandai selesai di **Admin → Payout** (referensi transfer tercatat).
+- Batas nominal per QRIS mengikuti standar EMVCo tag 54 (maks. 13 digit, Rp9.999.999.999.999).
+- API key merchant kini berformat `zbpay_id_test_<acak>` / `zbpay_id_live_<acak>` (format lama `zbpay_test_`/`zbpay_live_` tetap diterima parser).
+
 ## Menghubungkan provider QRIS resmi lain (http_signed)
 
 Admin → **Payment Providers** → tambah provider:

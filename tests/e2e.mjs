@@ -9,6 +9,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+const require2 = createRequire(import.meta.url);
+const qrisLib = require2('../src/qris.js');
 
 const PORT = 3517;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -196,10 +199,10 @@ try {
   /* API keys */
   r = await merchant.req('/api/merchant/api-keys', { method: 'POST', body: { env: 'test', label: 'Sandbox key' } });
   const testKey = r.data.apiKey, testSecret = r.data.secret;
-  ok(testKey?.startsWith('zbpay_test_'), 'test api key prefix');
+  ok(testKey?.startsWith('zbpay_id_test_'), 'test api key prefix zbpay_id_test_');
   r = await merchant.req('/api/merchant/api-keys', { method: 'POST', body: { env: 'live', label: 'Live key' } });
   const liveKey = r.data.apiKey, liveSecret = r.data.secret;
-  ok(liveKey?.startsWith('zbpay_live_'), 'live api key after approval');
+  ok(liveKey?.startsWith('zbpay_id_live_'), 'live api key after approval');
 
   /* live txn before provider configured -> honest refusal */
   r = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'LIVE-EARLY-1', amount: 50000, method: 'QRIS' } });
@@ -409,6 +412,55 @@ try {
   eq(r.data.available, 133375, 'ledger persisted across restart');
   r = await apiKeyReq(`/api/v1/transactions/${bqOwnId}`, { key: liveKey, secret: liveSecret });
   eq(r.data.status, 'SUCCESS', 'BuatQris own-account transaction persisted across restart');
+
+  /* ----- static QRIS -> dynamic (admin pool + manual mutation confirmation) ----- */
+  const T = (id, v) => qrisLib.buildTLV(id, v);
+  const acctT = T('00', 'ID.CO.QRIS.WWW') + T('01', '9360000000000000001') + T('03', 'UMI');
+  let sbody = T('00', '01') + T('01', '11') + T('26', acctT) + T('52', '5411') + T('53', '360') + T('58', 'ID') + T('59', 'TOKO UJI STATIS') + T('60', 'JAKARTA');
+  const staticPayload = sbody + '6304' + qrisLib.crc16(sbody + '6304');
+  let provs = await admin.req('/api/admin/providers');
+  eq(provs.status, 200, 'admin lists providers (static setup)');
+  const liveProvs = (provs.data || []).filter((p) => p.env === 'live' && p.code !== 'sandbox' && p.enabled);
+  ok(liveProvs.length >= 1, 'a live provider exists to disable for static setup');
+  for (const pv of liveProvs) {
+    r = await admin.req('/api/admin/providers/' + pv.id, { method: 'PATCH', body: { enabled: false } });
+    eq(r.status, 200, `provider ${pv.code} disabled so static pool resolves`);
+  }
+  r = await admin.req('/api/admin/static-qris', { method: 'POST', body: { label: 'BCA Uji — Admin', payload: staticPayload } });
+  eq(r.status, 201, 'admin uploads static QRIS account');
+  eq(r.data.merchantName, 'TOKO UJI STATIS', 'static merchant name parsed from payload');
+  const staticAccId = r.data.id;
+  r = await admin.req('/api/admin/static-qris/test-convert', { method: 'POST', body: { accountId: staticAccId, amount: '75000' } });
+  eq(r.status, 200, 'admin test-convert succeeds');
+  eq(qrisLib.parseStaticQris(r.data.dynamicPayload).existingAmount, '75000', 'test-convert embeds amount in dynamic payload');
+  eq(qrisLib.parseStaticQris(r.data.dynamicPayload).pointOfInitiation, '12', 'test-convert sets dynamic initiation');
+  r = await admin.req('/api/admin/static-qris', { method: 'POST', body: { label: 'Rusak', payload: '0002010102116304FFFF' } });
+  eq(r.status, 400, 'invalid static payload rejected');
+  const balBefore = await apiKeyReq('/api/v1/balance', { key: liveKey, secret: liveSecret });
+  r = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'static-order-1', amount: 75000, method: 'QRIS', description: 'uji statis' } });
+  eq(r.status, 201, 'live static-mode transaction created via API key');
+  const staticTxnId = r.data.transaction_id;
+  eq(r.data.status, 'PENDING', 'static txn PENDING until admin mutation confirmation');
+  let dt = await merchant2.req('/api/merchant/transactions/' + staticTxnId);
+  eq(dt.data.provider_mode, 'static_qris', 'provider_mode static_qris recorded');
+  eq(dt.data.confirmation_mode, 'manual_mutation', 'confirmation_mode manual_mutation');
+  eq(qrisLib.parseStaticQris(dt.data.qr_payload).existingAmount, '75000', 'issued dynamic QR embeds amount 75000');
+  let rBig = await apiKeyReq('/api/v1/transactions', { method: 'POST', key: liveKey, secret: liveSecret, body: { external_id: 'static-order-big', amount: 1000000000000000, method: 'QRIS' } });
+  eq(rBig.status, 400, 'amount beyond 13-digit EMVCo cap rejected');
+  r = await admin.req(`/api/admin/transactions/${staticTxnId}/confirm-manual`, { method: 'POST', body: { proofNote: 'Mutasi BCA terverifikasi (uji)' } });
+  eq(r.status, 200, 'admin manual mutation confirmation succeeds');
+  eq(r.data.status, 'SUCCESS', 'static txn SUCCESS after admin confirmation');
+  const balAfter = await apiKeyReq('/api/v1/balance', { key: liveKey, secret: liveSecret });
+  ok(balAfter.data.available > balBefore.data.available, 'merchant balance credited after confirmation');
+  r = await admin.req(`/api/admin/transactions/${staticTxnId}/confirm-manual`, { method: 'POST', body: { proofNote: 'lagi' } });
+  eq(r.status, 409, 'double manual confirmation rejected');
+  r = await merchant2.req('/api/merchant/payouts', { method: 'POST', body: { amount: 10000, bankName: 'BCA', accountName: 'Toko Uji', accountNumber: '1234567890' } });
+  eq(r.status, 201, 'merchant payout requested (static mode)');
+  eq(r.data.status, 'PENDING_PROVIDER', 'payout pending admin manual transfer');
+  const payoutId = r.data.id;
+  r = await admin.req(`/api/admin/payouts/${payoutId}/complete`, { method: 'POST', body: { reference: 'TRX-UJI-1' } });
+  eq(r.status, 200, 'admin completes payout manually');
+  eq(r.data.status, 'SUCCESS', 'payout SUCCESS after admin completion');
 
   console.log(`\nResult: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;

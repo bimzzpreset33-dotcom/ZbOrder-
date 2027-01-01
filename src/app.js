@@ -69,7 +69,7 @@ function createApp(store) {
       else if (token.startsWith('zbpay_')) apiKey = apiKey || token;
     }
     if (!apiKey || !secret) throw err(401, 'API_KEY_REQUIRED', 'Kirim API key & secret lewat header X-Zbpay-Key dan X-Zbpay-Secret (atau Authorization: Bearer <key>:<secret>).');
-    const m = String(apiKey).match(/^zbpay_(live|test)_([A-Za-z0-9_-]+)_[A-Za-z0-9_-]+$/);
+    const m = String(apiKey).match(/^zbpay_(?:id_)?(live|test)_([A-Za-z0-9_-]+)_[A-Za-z0-9_-]+$/);
     if (!m) throw err(401, 'INVALID_API_KEY', 'Format API key tidak valid.');
     const keyRec = store.findOne('api_keys', (k) => k.keyId === m[2] && k.env === m[1] && k.status === 'active');
     if (!keyRec) throw err(401, 'INVALID_API_KEY', 'API key tidak ditemukan atau sudah dicabut.');

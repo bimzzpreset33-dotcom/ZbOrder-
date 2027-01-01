@@ -3,6 +3,7 @@ const { newId, nowISO, err, requireFields, toIntAmount, paginate, parseList } = 
 const sec = require('../security');
 const domain = require('../domain');
 const providers = require('../providers');
+const qrisLib = require('../qris');
 
 const aud = (ctx, action, target, details = {}) =>
   domain.audit(ctx.store, { actorUserId: ctx.user.id, actorEmail: ctx.user.email, action, target, details, ip: ctx.ip });
@@ -290,9 +291,123 @@ module.exports = function register(route) {
     ctx.ok(updated);
   });
 
-  /* ----- payouts (view only — execution happens via provider, never manual) ----- */
+  /* ----- static QRIS pool (admin-owned accounts → dynamic generation) ----- */
+  const staticPublic = (a) => a && ({
+    id: a.id, label: a.label, merchantName: a.merchantName || '', merchantCity: a.merchantCity || '',
+    payloadMasked: a.payloadMasked || '', isActive: a.isActive !== false,
+    useCount: a.useCount || 0, lastUsedAt: a.lastUsedAt || null, createdAt: a.createdAt,
+  });
+
+  route('GET', '/api/admin/static-qris', { auth: 'admin' }, async (ctx) => {
+    const list = ctx.store.all('static_qris_accounts').sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    ctx.ok(list.map(staticPublic));
+  });
+
+  route('POST', '/api/admin/static-qris', { auth: 'admin' }, async (ctx) => {
+    requireFields(ctx.body, ['label', 'payload']);
+    const parsed = qrisLib.parseStaticQris(ctx.body.payload); // 400 INVALID_QRIS bila payload tidak valid
+    const acc = ctx.store.insert('static_qris_accounts', {
+      id: newId('sqr_'), label: String(ctx.body.label).slice(0, 60),
+      merchantName: parsed.merchantName, merchantCity: parsed.merchantCity,
+      payloadEnc: sec.encryptText(parsed.payload, ctx.store.dir),
+      payloadMasked: qrisLib.maskPayload(parsed.payload),
+      isActive: ctx.body.isActive !== false, useCount: 0, lastUsedAt: null,
+      createdAt: nowISO(),
+    });
+    aud(ctx, 'static_qris.created', acc.id, { label: acc.label, merchantName: acc.merchantName });
+    ctx.ok(staticPublic(acc), 201);
+  });
+
+  route('PATCH', '/api/admin/static-qris/:id', { auth: 'admin' }, async (ctx) => {
+    const a = ctx.store.byId('static_qris_accounts', ctx.params.id);
+    if (!a) throw err(404, 'NOT_FOUND', 'Akun QRIS statis tidak ditemukan.');
+    const patch = {};
+    if (ctx.body.label !== undefined) patch.label = String(ctx.body.label).slice(0, 60);
+    if (ctx.body.isActive !== undefined) patch.isActive = !!ctx.body.isActive;
+    if (ctx.body.payload) {
+      const parsed = qrisLib.parseStaticQris(ctx.body.payload);
+      patch.payloadEnc = sec.encryptText(parsed.payload, ctx.store.dir);
+      patch.payloadMasked = qrisLib.maskPayload(parsed.payload);
+      patch.merchantName = parsed.merchantName; patch.merchantCity = parsed.merchantCity;
+    }
+    const updated = ctx.store.update('static_qris_accounts', a.id, patch);
+    aud(ctx, 'static_qris.updated', a.id, { keys: Object.keys(patch) });
+    ctx.ok(staticPublic(updated));
+  });
+
+  route('DELETE', '/api/admin/static-qris/:id', { auth: 'admin' }, async (ctx) => {
+    const a = ctx.store.byId('static_qris_accounts', ctx.params.id);
+    if (!a) throw err(404, 'NOT_FOUND', 'Akun QRIS statis tidak ditemukan.');
+    ctx.store.remove('static_qris_accounts', a.id);
+    aud(ctx, 'static_qris.deleted', a.id, { label: a.label });
+    ctx.ok({ deleted: true });
+  });
+
+  // Test-convert: preview a dynamic QRIS from a static payload without charging/saving anything.
+  route('POST', '/api/admin/static-qris/test-convert', { auth: 'admin' }, async (ctx) => {
+    requireFields(ctx.body, ['amount']);
+    let raw;
+    if (ctx.body.payload) raw = ctx.body.payload;
+    else if (ctx.body.accountId) {
+      const a = ctx.store.byId('static_qris_accounts', ctx.body.accountId);
+      if (!a) throw err(404, 'NOT_FOUND', 'Akun QRIS statis tidak ditemukan.');
+      raw = sec.decryptText(a.payloadEnc, ctx.store.dir);
+    } else throw err(400, 'VALIDATION_ERROR', 'Kirim payload QRIS statis atau accountId.');
+    const parsed = qrisLib.parseStaticQris(raw);
+    const amountStr = String(ctx.body.amount);
+    const dynamicPayload = qrisLib.toDynamic(parsed.payload, amountStr);
+    let qrSvgDataUrl = null;
+    try {
+      const QRCode = require('qrcode');
+      const svg = await QRCode.toString(dynamicPayload, { type: 'svg', margin: 1, width: 512 });
+      qrSvgDataUrl = 'data:image/svg+xml;base64,' + Buffer.from(String(svg)).toString('base64');
+    } catch {}
+    ctx.ok({ amount: Number(amountStr), merchantName: parsed.merchantName, merchantCity: parsed.merchantCity, dynamicPayload, qrSvgDataUrl });
+  });
+
+  // Manual confirmation for static-QRIS transactions: the admin (account owner)
+  // verifies the incoming mutation on the owning bank/e-wallet account first.
+  // The payer can never self-confirm. Fully audit-logged.
+  route('POST', '/api/admin/transactions/:id/confirm-manual', { auth: 'admin' }, async (ctx) => {
+    const t = ctx.store.byId('transactions', ctx.params.id);
+    if (!t) throw err(404, 'NOT_FOUND', 'Transaksi tidak ditemukan.');
+    if (t.providerMode !== 'static_qris') throw err(400, 'NOT_STATIC_QRIS', 'Konfirmasi manual hanya untuk transaksi QRIS dinamis dari QRIS statis.');
+    if (t.status !== 'PENDING') throw err(409, 'INVALID_TRANSITION', `Transaksi berstatus ${t.status} — tidak dapat dikonfirmasi.`);
+    const note = String(ctx.body.proofNote || '').slice(0, 300);
+    ctx.store.insert('provider_events', {
+      id: newId('pev_'), providerCode: 'qris_static', eventId: `manual-${t.id}-${Date.now()}`,
+      transactionId: t.id, statusRaw: 'success_manual_mutation', result: 'admin_verified_mutation',
+      createdAt: nowISO(), details: { note, confirmedBy: ctx.user.id, staticQrisAccountId: t.staticQrisAccountId || null },
+    });
+    const updated = await domain.transitionTransaction(ctx.store, t, 'SUCCESS', { paidAt: nowISO() });
+    aud(ctx, 'transaction.manual_confirmed', t.id, { note, amount: t.amount, staticQrisAccountId: t.staticQrisAccountId || null });
+    ctx.ok(domain.txnPublic(updated));
+  });
+
+  /* ----- payouts (provider-executed, or admin-completed manual transfers) ----- */
   route('GET', '/api/admin/payouts', { auth: 'admin' }, async (ctx) => {
     ctx.ok(paginate(ctx.store.all('payouts').sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')), ctx.query));
+  });
+
+  // Admin completed a manual bank/e-wallet transfer for this payout
+  // (static-QRIS mode has no payout API) — record reference and post the ledger journal.
+  route('POST', '/api/admin/payouts/:id/complete', { auth: 'admin' }, async (ctx) => {
+    const p = ctx.store.byId('payouts', ctx.params.id);
+    if (!p) throw err(404, 'NOT_FOUND', 'Payout tidak ditemukan.');
+    if (p.status === 'SUCCESS') throw err(409, 'INVALID_TRANSITION', 'Payout sudah SUCCESS.');
+    const ref = String(ctx.body.reference || '').slice(0, 120);
+    const updated = ctx.store.update('payouts', p.id, {
+      status: 'SUCCESS', providerRef: ref || p.providerRef || null, processedAt: nowISO(),
+      note: ((p.note ? p.note + ' ' : '') + 'Ditransfer manual oleh admin' + (ref ? ` (ref: ${ref})` : '')).slice(0, 500),
+    });
+    domain.postPayout(ctx.store, updated);
+    aud(ctx, 'payout.completed_manual', p.id, { reference: ref, amount: p.amount, merchantId: p.merchantId });
+    const m = ctx.store.byId('merchants', p.merchantId);
+    if (m) {
+      const u = ctx.store.byId('users', m.userId);
+      if (u) domain.notify(ctx.store, { userId: u.id, merchantId: m.id, type: 'payout.success', title: 'Payout berhasil ditransfer', message: `Payout ${p.id} sebesar Rp${p.amount} telah ditransfer ke ${p.bankName} ••••${p.accountNumberLast4}.` });
+    }
+    ctx.ok(updated);
   });
 
   /* ----- settings ----- */

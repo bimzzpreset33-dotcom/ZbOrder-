@@ -90,6 +90,12 @@ export default function CheckoutPage() {
                 )}
                 <div className="countdown mt16">{countdown}</div>
                 <p className="tiny muted">sisa waktu pembayaran · status diperiksa otomatis</p>
+                {txn.confirmation_mode === 'manual_mutation' && (
+                  <div className="alert alert-warn mt16" style={{ textAlign: 'left' }}>
+                    <b>QRIS dinamis dari QRIS statis merchant.</b> Setelah membayar, simpan bukti dari aplikasi pembayaran Anda.
+                    Status berubah menjadi lunas setelah merchant memverifikasi mutasi masuk ke akun QRIS-nya.
+                  </div>
+                )}
               </>
             )}
 

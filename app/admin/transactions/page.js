@@ -61,10 +61,24 @@ export default function AdminTransactionsPage() {
             {(detail.providerEvents || []).slice(0, 6).map((ev) => (
               <div className="kv" key={ev.id}><span className="small mono">{ev.eventType || ev.type || ev.event}</span><span className="tiny muted">{fmtDate(ev.createdAt)}</span></div>
             ))}
+            {detail.transaction.provider_mode === 'static_qris' && (
+              <div className="alert alert-warn mt16" style={{ textAlign: 'left' }}>
+                <b>QRIS dinamis dari QRIS statis.</b> Uang pembayaran masuk ke akun QRIS statis berikut: <b>{detail.transaction.static_qris_account || '—'}</b>.
+                Periksa mutasi akun tersebut; setelah benar-benar masuk, tekan tombol di bawah. Konfirmasi bersifat manual dan tercatat di audit log.
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
-              <button className="btn btn-sm btn-primary" disabled={busyId === detail.transaction.transaction_id} onClick={() => reconcile(detail.transaction)}>
-                {busyId === detail.transaction.transaction_id ? 'Merekonsiliasi…' : 'Rekonsiliasi ke Provider'}
-              </button>
+              {detail.transaction.provider_mode === 'static_qris'
+                ? detail.transaction.status === 'PENDING' && (
+                    <button className="btn btn-sm btn-primary" disabled={busyId === detail.transaction.transaction_id} onClick={() => confirmManual(detail.transaction)}>
+                      {busyId === detail.transaction.transaction_id ? 'Mengonfirmasi…' : '✓ Konfirmasi Diterima (mutasi terverifikasi)'}
+                    </button>
+                  )
+                : (
+                    <button className="btn btn-sm btn-primary" disabled={busyId === detail.transaction.transaction_id} onClick={() => reconcile(detail.transaction)}>
+                      {busyId === detail.transaction.transaction_id ? 'Merekonsiliasi…' : 'Rekonsiliasi ke Provider'}
+                    </button>
+                  )}
               <button className="btn btn-sm" onClick={() => setDetail(null)}>Tutup</button>
             </div>
           </>

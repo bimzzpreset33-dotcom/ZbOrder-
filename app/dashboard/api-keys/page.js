@@ -33,7 +33,7 @@ export default function ApiKeysPage() {
 
   return (
     <AppShell kind="merchant" title="API Keys">
-      <PageHead title="API Keys" sub="Kunci sandbox (zbpay_test_) dan production (zbpay_live_). Secret hanya ditampilkan sekali — simpan di server Anda."
+      <PageHead title="API Keys" sub="Kunci sandbox (zbpay_id_test_) dan production (zbpay_id_live_). Secret hanya ditampilkan sekali — simpan di server Anda."
         actions={<button className="btn btn-primary" onClick={() => { setOpen(true); setErrMsg(''); }}>+ Buat API Key</button>} />
       <ErrBox msg={error} />
       {created && (

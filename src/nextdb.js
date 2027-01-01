@@ -15,7 +15,8 @@ function getHandler() {
   if (!promise) {
     promise = (async () => {
       const hasPg = !!(process.env.DATABASE_URL || process.env.POSTGRES_URL);
-      const dataDir = process.env.ZBpay_DATA_DIR || (hasPg ? '/tmp/zbpay-data' : './data');
+      const serverless = hasPg || !!process.env.VERCEL;
+      const dataDir = process.env.ZBpay_DATA_DIR || (serverless ? '/tmp/zbpay-data' : './data');
       _store = new Store(dataDir);
       await _store.readyPromise;
       seed(_store);

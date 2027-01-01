@@ -12,7 +12,7 @@ function assertMerchantApproved(ctx) {
 }
 function generateKeyPair(store, merchant, userId, env, label, opts = {}) {
   const keyId = shortRandom(5);
-  const apiKey = `zbpay_${env}_${keyId}_${randomToken(16)}`;
+  const apiKey = `zbpay_id_${env}_${keyId}_${randomToken(16)}`;
   const secret = `zbsec_${randomToken(24)}`;
   const rec = {
     id: newId('key_'), merchantId: merchant.id, userId, label: label || 'Default',
@@ -28,7 +28,7 @@ function generateKeyPair(store, merchant, userId, env, label, opts = {}) {
 }
 const keyPublic = (k) => ({
   id: k.id, label: k.label, env: k.env, status: k.status, keyId: k.keyId,
-  prefix: `zbpay_${k.env}_${k.keyId}_…`, ipWhitelist: k.ipWhitelist || [],
+  prefix: `zbpay_id_${k.env}_${k.keyId}_…`, ipWhitelist: k.ipWhitelist || [],
   permissions: k.permissions || [], rateLimitPerMin: k.rateLimitPerMin,
   createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, lastIp: k.lastIp,
 });
@@ -274,7 +274,9 @@ module.exports = function register(route) {
       providerCode: provider ? provider.code : null,
       note: payoutSupported ? '' : (ownMode
         ? 'Mode akun BuatQris sendiri: saldo nyata Anda berada di akun BuatQris Anda — tarik dana langsung dari dashboard BuatQris. Pencatatan ZbPay ini hanya referensi, dana tidak dipindahkan ZbPay.'
-        : 'Fitur pencairan belum aktif: provider pembayaran production belum mendukung payout. Dana TIDAK dipindahkan.'),
+        : (provider && provider.adapterType === 'qris_static')
+          ? 'Mode QRIS statis→dinamis: pengajuan payout Anda masuk antrean. Admin ZbPay akan mentransfer manual ke rekening/e-wallet tujuan Anda lalu menandainya selesai di panel admin.'
+          : 'Fitur pencairan belum aktif: provider pembayaran production belum mendukung payout. Dana TIDAK dipindahkan.'),
       createdAt: nowISO(), processedAt: null,
     });
     if (payoutSupported) {

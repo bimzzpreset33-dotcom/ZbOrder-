@@ -224,6 +224,8 @@ function txnPublic(t) {
     amount: t.amount, payable_amount: t.payableAmount || t.amount, fee: t.fee, net_amount: t.netAmount, method: t.method, env: t.env,
     status: t.status, provider: t.providerCode, provider_mode: t.providerMode || null, provider_fee: t.providerFee ?? null,
     provider_ref: t.providerRef || null,
+    confirmation_mode: t.confirmationMode || (t.providerMode === 'static_qris' ? 'manual_mutation' : 'provider_webhook'),
+    static_qris_account: t.staticQrisLabel || null,
     description: t.description || '', checkout_url: t.checkoutPath || null,
     created_at: t.createdAt, expires_at: t.expiresAt, paid_at: t.paidAt || null,
   };

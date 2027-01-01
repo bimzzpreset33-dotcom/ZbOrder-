@@ -9,7 +9,7 @@ const path = require('path');
 
 const COLLECTIONS = [
   'users', 'merchants', 'api_keys', 'api_logs', 'transactions',
-  'payment_providers', 'provider_events', 'webhooks', 'webhook_deliveries',
+  'payment_providers', 'provider_events', 'webhooks', 'webhook_deliveries', 'static_qris_accounts',
   'ledger_accounts', 'ledger_entries', 'payouts', 'fee_settings',
   'admin_audit_logs', 'notifications', 'system_settings', 'sessions',
   'support_tickets', 'password_resets',
