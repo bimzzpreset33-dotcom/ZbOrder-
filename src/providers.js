@@ -176,6 +176,10 @@ const buatqrisAdapter = {
       checkoutUrl: d.payment_url || null,
       totalAmount: d.total_amount != null ? parseInt(d.total_amount, 10) : null,
       providerAmount: d.amount != null ? parseInt(d.amount, 10) : null,
+      adminFee: d.admin_fee != null ? parseInt(d.admin_fee, 10) : null,
+      creditAmount: d.credit_amount != null ? parseInt(d.credit_amount, 10) : null,
+      // BuatQris sends WIB local time without an offset.
+      expiresAt: Date.parse(String(d.expired_at || '').replace(' ', 'T') + '+07:00') || null,
     };
   },
   async getStatus(store, provider, txn, ctx = {}) {
@@ -362,6 +366,9 @@ async function createTransaction(store, { merchant, externalId, amount, method =
   txn.qrPayload = created.qrPayload || null;
   txn.qrImageUrl = created.qrImageUrl || (created.qrImageBase64 && created.qrImageBase64.startsWith('data:') ? created.qrImageBase64 : null);
   txn.providerPaymentUrl = created.checkoutUrl || null;
+  if (Number.isInteger(created.adminFee)) txn.providerFee = created.adminFee;
+  if (Number.isInteger(created.creditAmount)) txn.providerCreditAmount = created.creditAmount;
+  if (created.expiresAt) txn.expiresAt = new Date(created.expiresAt).toISOString();
   if (created.totalAmount && Number.isInteger(created.totalAmount) && created.totalAmount > 0) txn.payableAmount = created.totalAmount;
   txn.checkoutPath = `/checkout/${txn.id}`;
   store.insert('transactions', txn);
@@ -415,6 +422,33 @@ async function processProviderEvent(store, { providerCode, eventId, statusRaw, t
   return { txn: updated };
 }
 
+/**
+ * Ask BuatQris (authenticated with our secret token) about a pending live transaction, so a
+ * payment still settles when the webhook is missing or cannot be verified.
+ * Returns false when BuatQris could not be asked right now.
+ */
+async function reconcileBuatqris(store, txn) {
+  if (txn.status !== 'PENDING' || txn.env !== 'live' || txn.providerCode !== 'buatqris') return true;
+  const provider = store.findOne('payment_providers', (p) => p.code === 'buatqris');
+  const merchant = txn.providerMode === 'own' ? store.byId('merchants', txn.merchantId) : null;
+  const ownCreds = merchant ? merchantOwnCreds(store, merchant) : null;
+  if (!provider || (txn.providerMode === 'own' && !ownCreds)) return false;
+  try {
+    const st = await buatqrisAdapter.getStatus(store, provider, txn, { ownCreds });
+    if (st.cached) return false;
+    if (STATUS_MAP[st.status]) {
+      await processProviderEvent(store, {
+        providerCode: 'buatqris', eventId: `poll-${txn.id}-${st.status}`, statusRaw: st.status,
+        transactionId: txn.id, providerRef: txn.providerRef, amount: st.amount, paidAt: st.paidAt,
+      });
+    }
+    return true;
+  } catch (e) {
+    console.error(`[zbpay] cek status BuatQris gagal untuk ${txn.id}: ${e.message}`);
+    return false;
+  }
+}
+
 function verifyProviderSignature(provider, rawBody, signatureHeader, timestampHeader, store) {
   const secret = decryptText(provider.webhookSecretEnc, store.dir) || decryptText(provider.secretEnc, store.dir);
   if (!secret) return false;
@@ -444,7 +478,7 @@ function encryptCredentials(store, body, existing = null) {
 
 module.exports = {
   providerPublic, isConfigured, displayStatus, resolveProvider, getAdapter,
-  createTransaction, processProviderEvent, verifyProviderSignature, verifyBuatqrisSignature,
+  createTransaction, processProviderEvent, reconcileBuatqris, verifyProviderSignature, verifyBuatqrisSignature,
   encryptCredentials, providerCredentials, buatqrisCreds, merchantOwnCreds, merchantOwnConfigured,
   sandboxAdapter, httpSignedAdapter, buatqrisAdapter, BUATQRIS_DEFAULT_BASE,
 };
