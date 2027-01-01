@@ -33,7 +33,9 @@ module.exports = function register(route) {
   });
 
   route('GET', '/api/v1/transactions/:id', { auth: 'apikey' }, async (ctx) => {
-    ctx.ok(domain.txnPublic(findMerchantTxn(ctx)));
+    const t = findMerchantTxn(ctx);
+    await providers.reconcileBuatqris(ctx.store, t);
+    ctx.ok(domain.txnPublic(t));
   });
 
   route('GET', '/api/v1/transactions', { auth: 'apikey' }, async (ctx) => {

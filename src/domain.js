@@ -234,7 +234,13 @@ async function sweepExpired(store) {
   const now = new Date().toISOString();
   const due = store.find('transactions', (t) => t.status === 'PENDING' && t.expiresAt && t.expiresAt <= now);
   for (const t of due) {
-    try { await transitionTransaction(store, t, 'EXPIRED'); } catch {}
+    try {
+      // Never expire a QR the buyer may have paid: ask the provider first (give up after 24h).
+      const confirmed = await require('./providers').reconcileBuatqris(store, t);
+      if (t.status !== 'PENDING') continue;
+      if (!confirmed && Date.now() - Date.parse(t.expiresAt) < 86400000) continue;
+      await transitionTransaction(store, t, 'EXPIRED');
+    } catch {}
   }
   return due.length;
 }
