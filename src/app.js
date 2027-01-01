@@ -101,6 +101,7 @@ function createApp(store) {
   }
 
   async function handler(req, res) {
+    if (store.readyPromise) { try { await store.readyPromise; } catch {} }
     const started = Date.now();
     // Security headers
     res.setHeader('X-Content-Type-Options', 'nosniff');

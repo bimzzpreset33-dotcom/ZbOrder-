@@ -90,10 +90,24 @@ Kontrak adapter:
 - **Webhook masuk:** daftarkan di provider: `POST {ZBpay_BASE_URL}/api/v1/webhooks/provider/<kode>` body `{event_id, transaction_id, status, amount, paid_at}` header `X-Zbpay-Signature: t=…,v1=HMAC(webhookSecret, t.rawBody)` (toleransi 5 menit). Status diterima: `paid/success/settlement`, `failed/denied`, `expired`, `cancelled`, `refunded`.
 - **Payout** (opsional): `POST {baseUrl}/payouts` body `{payout_id, amount, bank_name, account_number, account_name, callback_url}` bila provider mendukungnya (`supportsPayout`).
 
+## Next.js v2 + PostgreSQL
+
+Frontend kini **Next.js 15 App Router** (`app/`, `components/`) dengan desain **iOS frosted glass** — animasi hanya pada `transform`/`opacity` (GPU-composited, tanpa animasi layout/`backdrop-filter`) agar mulus di layar 120Hz. Backend engine lama tetap dipakai apa adanya di balik catch-all route `app/api/[...path]/route.js` yang me-bridge ke `src/app.js` (cookie, CSRF, raw-body signature tetap utuh). Legacy server tetap bisa dijalankan dengan `npm run start:legacy`.
+
+Persistensi memakai **PostgreSQL via `DATABASE_URL`** (mis. Aiven): saat env terisi, `src/store.js` memuat dokumen dari tabel `zbpay_documents` (JSONB) dan menulis balik secara terjadwal (write-through 200ms debounce) pada setiap mutasi. DDL relasional lengkap tetap tersedia di `db/schema.postgres.sql` untuk migrasi query-level bertahap. Tanpa `DATABASE_URL`, store file lokal (`./data`) dipakai sebagai fallback development — termasuk fallback otomatis bila Postgres tidak terjangkau.
+
+```bash
+npm install
+npm run build
+DATABASE_URL='postgresql://user:pass@host:port/db?sslmode=require' npm start
+```
+
+Jangan pernah menaruh `DATABASE_URL` berisi password asli ke repo — isi hanya melalui env/secret manager, dan rotasikan kredensial bila pernah terekspos.
+
 ## Deployment
 
-- **Long-running (direkomendasikan):** `npm start` / Docker (`docker compose up`) di VPS/VM apa pun — background sweep (expired + webhook retry) berjalan sebagai worker internal. Domain HTTPS terpisah untuk API adalah pola yang benar.
-- **Vercel:** terhubung untuk preview/serverless via `vercel.json` + `api/index.js`. Catatan: filesystem serverless bersifat ephemeral — set `ZBpay_DATA_DIR=/tmp/zbpay-data` (default entry) dan sadari data dapat hilang antar-deploy; untuk produksi gunakan host long-running + Postgres (`db/schema.postgres.sql`).
+- **Long-running (direkomendasikan):** `npm start` / Docker (`docker compose up`) di VPS/VM apa pun — Next.js standalone (`output:'standalone'`, lihat `Dockerfile`) + Postgres via `DATABASE_URL`. Background sweep (expired + webhook retry) berjalan sebagai worker internal engine.
+- **Vercel:** hubungkan repo dari dashboard Vercel (GitHub Login Connection) lalu deploy branch ini; set env `DATABASE_URL` (Postgres), `ZBpay_ENCRYPTION_KEY`, dan `ZBpay_BASE_URL`. Tanpa koneksi GitHub di Vercel, deploy hanya bisa manual via CLI/`vercel deploy`.
 - Set `ZBpay_BASE_URL` ke domain publik HTTPS Anda dan `ZBpay_ENCRYPTION_KEY` dari secret manager. Jangan pernah menaruh kredensial provider/DB di repo.
 
 ## Keamanan ringkas

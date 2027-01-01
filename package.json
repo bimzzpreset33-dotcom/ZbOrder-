@@ -1,15 +1,22 @@
 {
   "name": "zbpay",
-  "version": "1.0.0",
-  "description": "ZbPay by Bimz Studio — production payment gateway platform (QRIS via licensed provider adapters, merchant dashboard, admin panel, ledger, webhooks)",
+  "version": "2.0.0",
+  "description": "ZbPay by Bimz Studio — Next.js production payment gateway (QRIS via BuatQris, merchant dashboard, admin panel, ledger, webhooks) with PostgreSQL",
   "main": "src/server.js",
-  "type": "commonjs",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node src/server.js",
+    "dev": "next dev --hostname 0.0.0.0 --port ${PORT:-3000}",
+    "build": "next build",
+    "start": "next start --hostname 0.0.0.0 --port ${PORT:-3000}",
+    "start:legacy": "node src/server.js",
     "test": "node tests/e2e.mjs"
   },
-  "engines": { "node": ">=18" },
+  "dependencies": {
+    "next": "^15.3.0",
+    "pg": "^8.13.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "engines": { "node": ">=18.18" },
   "license": "UNLICENSED",
   "private": true
 }

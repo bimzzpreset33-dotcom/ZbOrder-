@@ -6,6 +6,8 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "3000"
+      # Postgres lokal compose (atau timpa DATABASE_URL dengan Aiven production Anda):
+      DATABASE_URL: ${DATABASE_URL:-postgresql://zbpay:${POSTGRES_PASSWORD:-change-me}@db:5432/zbpay}
       ZBpay_DATA_DIR: /data
       ZBpay_BASE_URL: ${ZBpay_BASE_URL:-http://localhost:3000}
       ZBpay_ADMIN_EMAIL: ${ZBpay_ADMIN_EMAIL:-admin@zbpay.id}
