@@ -37,6 +37,7 @@ module.exports = function register(route) {
   route('GET', '/api/public/transactions/:id', { auth: 'none' }, async (ctx) => {
     const t = ctx.store.byId('transactions', ctx.params.id);
     if (!t) throw err(404, 'NOT_FOUND', 'Transaksi tidak ditemukan.');
+    await providers.reconcileBuatqris(ctx.store, t);
     const merchant = ctx.store.byId('merchants', t.merchantId);
     ctx.ok({
       transaction_id: t.id, merchant_name: merchant ? merchant.businessName : 'Merchant',

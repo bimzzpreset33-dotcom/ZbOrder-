@@ -84,7 +84,7 @@ export default function CheckoutPage() {
             ) : (
               <>
                 <div className="qr-box" dangerouslySetInnerHTML={{ __html: txn.qr_image_url ? `<img src="${txn.qr_image_url}" width="230" height="230" alt="QRIS" />` : pseudoQR(txn.qr_payload || txn.transaction_id) }} />
-                <p className="tiny muted">Pindai QRIS dengan aplikasi pembayaran apa pun (QRIS all payment).</p>
+                <p className="tiny muted">Pindai QRIS dengan aplikasi pembayaran apa pun (QRIS all payment). Bayar <b>persis</b> sesuai nominal di atas.</p>
                 {txn.provider_invoice_url && (
                   <p className="mt8 small"><a href={txn.provider_invoice_url} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>atau bayar melalui halaman pembayaran provider ↗</a></p>
                 )}
